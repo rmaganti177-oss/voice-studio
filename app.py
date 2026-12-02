@@ -30,7 +30,7 @@ _cache = {}
 @app.before_request
 def _gate():
     """If APP_PASSWORD is set, the whole site asks for it (any username)."""
-    if not APP_PASSWORD:
+    if not APP_PASSWORD or request.path == "/healthz":
         return None
     a = request.authorization
     if a and a.password == APP_PASSWORD:
