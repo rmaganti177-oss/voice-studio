@@ -14,9 +14,14 @@ Optional: set ELEVENLABS_API_KEY to also list/use your own ElevenLabs voices.
     Mac/Linux:       export ELEVENLABS_API_KEY=your_key
 """
 import asyncio
+import base64
+import io
 import json
 import os
+import re
+import urllib.error
 import urllib.request
+import wave
 
 import edge_tts
 from flask import Flask, Response, jsonify, request, send_from_directory
@@ -24,6 +29,9 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 app = Flask(__name__)
 EL_KEY = os.environ.get("ELEVENLABS_API_KEY", "").strip()
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
+GEMINI_KEY = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts")
+GEMINI_FALLBACK = os.environ.get("GEMINI_TTS_FALLBACK", "gemini-3.1-flash-tts-preview")
 _cache = {}
 
 
@@ -91,9 +99,39 @@ def eleven_voices():
     return _cache["eleven"]
 
 
+# name, descriptor, gender, featured
+GEMINI_VOICES = [
+    ("Charon", "Informative", "Male", True), ("Kore", "Firm", "Female", True),
+    ("Puck", "Upbeat", "Male", True), ("Sulafat", "Warm", "Female", True),
+    ("Algenib", "Gravelly", "Male", True), ("Leda", "Youthful", "Female", True),
+    ("Fenrir", "Excitable", "Male", True), ("Achernar", "Soft", "Female", True),
+    ("Sadaltager", "Knowledgeable", "Male", True),
+    ("Zephyr", "Bright", "Female", False), ("Orus", "Firm", "Male", False),
+    ("Aoede", "Breezy", "Female", False), ("Callirrhoe", "Easy-going", "Female", False),
+    ("Autonoe", "Bright", "Female", False), ("Enceladus", "Breathy", "Male", False),
+    ("Iapetus", "Clear", "Male", False), ("Umbriel", "Easy-going", "Male", False),
+    ("Algieba", "Smooth", "Male", False), ("Despina", "Smooth", "Female", False),
+    ("Erinome", "Clear", "Female", False), ("Rasalgethi", "Informative", "Male", False),
+    ("Laomedeia", "Upbeat", "Female", False), ("Alnilam", "Firm", "Male", False),
+    ("Schedar", "Even", "Male", False), ("Gacrux", "Mature", "Female", False),
+    ("Pulcherrima", "Forward", "Female", False), ("Achird", "Friendly", "Male", False),
+    ("Zubenelgenubi", "Casual", "Male", False), ("Vindemiatrix", "Gentle", "Female", False),
+    ("Sadachbia", "Lively", "Male", False),
+]
+
+
+def gemini_voices():
+    return [{
+        "provider": "gemini", "id": n, "name": n, "locale": "multi", "gender": g,
+        "tags": (["Top pick"] if f else []) + [d, "Natural"], "featured": f,
+    } for n, d, g, f in GEMINI_VOICES]
+
+
 @app.get("/api/voices")
 def api_voices():
     voices, errors = [], []
+    if GEMINI_KEY:
+        voices += gemini_voices()
     try:
         voices += edge_voices()
     except Exception as e:  # network down etc.
@@ -102,7 +140,8 @@ def api_voices():
         voices += eleven_voices()
     except Exception as e:
         errors.append(f"ElevenLabs voices unavailable: {e}")
-    return jsonify({"voices": voices, "errors": errors, "eleven": bool(EL_KEY)})
+    return jsonify({"voices": voices, "errors": errors, "eleven": bool(EL_KEY),
+                    "gemini": bool(GEMINI_KEY)})
 
 
 # ---------- synthesis ----------
@@ -131,6 +170,124 @@ def eleven_synth(text, voice, model, stability, similarity):
         return r.read()
 
 
+# ---------- Gemini (natural voices, lossless WAV) ----------
+def _post_json(url, body):
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode(),
+        headers={"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=170) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Gemini API {e.code}: {e.read().decode('utf8', 'replace')[:400]}")
+
+
+def _find_audio(obj):
+    """Find base64 audio anywhere in the response (works for both API shapes)."""
+    found = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            mt = str(x.get("mimeType") or x.get("mime_type") or "")
+            if isinstance(x.get("data"), str) and (x.get("type") == "audio" or mt.startswith("audio")):
+                found.append((x["data"], mt))
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(obj)
+    if not found:
+        return None
+    return base64.b64decode(found[-1][0])
+
+
+def pcm_to_wav(pcm, rate=24000):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+def to_wav(data):
+    return data if data[:4] == b"RIFF" else pcm_to_wav(data)
+
+
+def merge_wavs(blobs):
+    if len(blobs) == 1:
+        return blobs[0]
+    frames, params = [], None
+    for b in blobs:
+        with wave.open(io.BytesIO(b)) as w:
+            params = params or w.getparams()
+            frames.append(w.readframes(w.getnframes()))
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setparams(params)
+        w.writeframes(b"".join(frames))
+    return out.getvalue()
+
+
+def split_text(text, limit=1200):
+    parts = re.findall(r"[^.!?\u0964\n]+[.!?\u0964\n]*", text) or [text]
+    chunks, cur = [], ""
+    for p in parts:
+        if cur and len(cur) + len(p) > limit:
+            chunks.append(cur.strip())
+            cur = ""
+        cur += p
+    if cur.strip():
+        chunks.append(cur.strip())
+    return chunks
+
+
+def gemini_one(text, voice, style):
+    errs = []
+    # 1) current Interactions API
+    try:
+        part = {"type": "text", "text": text}
+        if style:
+            part["annotations"] = [{"type": "speech_metadata", "style": style}]
+        data = _post_json("https://generativelanguage.googleapis.com/v1beta/interactions", {
+            "model": GEMINI_MODEL,
+            "input": [{"type": "user_input", "content": [part]}],
+            "response_format": {"type": "audio"},
+            "generation_config": {"speech_config": [{"voice": voice}]},
+        })
+        audio = _find_audio(data)
+        if audio:
+            return to_wav(audio)
+        errs.append("no audio in Interactions response")
+    except Exception as e:
+        errs.append(str(e))
+    # 2) classic generateContent TTS endpoint
+    try:
+        prompt = f"Say in a {style} way: {text}" if style else text
+        data = _post_json(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_FALLBACK}:generateContent", {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
+                },
+            })
+        audio = _find_audio(data)
+        if audio:
+            return to_wav(audio)
+        errs.append("no audio in generateContent response")
+    except Exception as e:
+        errs.append(str(e))
+    raise RuntimeError(" | ".join(errs))
+
+
+def gemini_synth(text, voice, style):
+    return merge_wavs([gemini_one(c, voice, style) for c in split_text(text)])
+
+
 @app.post("/api/tts")
 def api_tts():
     d = request.get_json(force=True)
@@ -138,6 +295,11 @@ def api_tts():
     if not text:
         return jsonify({"error": "Please enter some text."}), 400
     try:
+        if d.get("provider") == "gemini":
+            if not GEMINI_KEY:
+                return jsonify({"error": "GEMINI_API_KEY is not set on the server."}), 400
+            audio = gemini_synth(text, d["voice"], (d.get("style") or "").strip())
+            return Response(audio, mimetype="audio/wav")
         if d.get("provider") == "eleven":
             if not EL_KEY:
                 return jsonify({"error": "ELEVENLABS_API_KEY is not set."}), 400

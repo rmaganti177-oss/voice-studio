@@ -69,7 +69,7 @@ input[type=text]:focus,select:focus{border-color:#999}
   <button class="nav" data-v="lib"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/></svg><span>Voice Library</span></button>
   <button class="nav" data-v="hist"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg><span>History</span></button>
   <div class="grow"></div>
-  <div class="foot">Free neural voices · MP3 export</div>
+  <div class="foot">Natural voices · WAV / MP3 export</div>
 </aside>
 <main>
 <!-- TEXT TO SPEECH -->
@@ -93,8 +93,21 @@ input[type=text]:focus,select:focus{border-color:#999}
       <div class="lab">Pitch <span id="pv">0 Hz</span></div><input type="range" id="pitch" min="-50" max="50" value="0"><div class="ends"><span>Lower</span><span>Higher</span></div>
       <div class="lab">Volume <span id="vv">0%</span></div><input type="range" id="vol" min="-50" max="50" value="0"><div class="ends"><span>Quieter</span><span>Louder</span></div>
     </div>
+    <div id="gemSet" style="display:none">
+      <div class="lab">Delivery style</div>
+      <select id="stylePreset"><option value="">Natural (no style)</option>
+        <option>calm, warm storyteller with an unhurried pace</option>
+        <option>cinematic documentary narrator, deep and serious</option>
+        <option>warm, friendly and conversational</option>
+        <option>energetic, excited and inspiring</option>
+        <option>playful and cheerful, as if talking to young children</option>
+        <option>clear, professional news reader</option></select>
+      <div class="lab">Custom style <span>optional</span></div>
+      <input type="text" id="styleCustom" placeholder="e.g. slow, emotional, soft whisper">
+      <div class="mut" style="font-size:12px;margin-top:14px">Output: lossless WAV, 24 kHz mono. Write style in English; your text can be Telugu.</div>
+    </div>
     <div id="elSet" style="display:none">
-      <div class="lab">Model</div><input type="text" id="model" value="eleven_multilingual_v2">
+      <div class="lab">Model</div><input type="text" id="model" value="eleven_v3">
       <div class="lab">Stability <span id="sv">0.50</span></div><input type="range" id="stab" min="0" max="1" step=".05" value=".5"><div class="ends"><span>More variable</span><span>More stable</span></div>
       <div class="lab">Similarity <span id="siv">0.75</span></div><input type="range" id="sim" min="0" max="1" step=".05" value=".75"><div class="ends"><span>Low</span><span>High</span></div>
     </div>
@@ -104,6 +117,7 @@ input[type=text]:focus,select:focus{border-color:#999}
 <!-- LIBRARY -->
 <section class="view" id="v-lib"><div class="col">
   <h1>Voice Library</h1>
+  <div class="res" id="gemHint" style="display:none;margin:0 0 14px"><div class="meta"><b>Natural voices are not switched on yet.</b><div class="mut" style="font-size:13px">Add a GEMINI_API_KEY in your server settings to unlock 30 natural voices (9 top picks). Basic voices work without it.</div></div></div>
   <div class="tabs" id="srcTabs"></div>
   <div class="lib-top"><input type="text" id="q" placeholder="Search voices by name, language, gender or style…"><select id="lang" style="max-width:230px"></select><select id="gen2" style="max-width:150px"><option value="">Any gender</option><option>Female</option><option>Male</option></select></div>
   <div class="mut" id="vcount" style="margin-bottom:6px"></div>
@@ -119,13 +133,14 @@ input[type=text]:focus,select:focus{border-color:#999}
 <script>
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const SAMPLES={te:"నమస్కారం! ఇది తెలుగు వాయిస్ పరీక్ష. మీ కథను ఇక్కడ వినిపించండి.",hi:"नमस्ते! यह हिंदी आवाज़ का परीक्षण है।",ta:"வணக்கம்! இது தமிழ் குரல் சோதனை.",kn:"ನಮಸ್ಕಾರ! ಇದು ಕನ್ನಡ ಧ್ವನಿ ಪರೀಕ್ಷೆ.",ml:"നമസ്കാരം! ഇത് മലയാളം ശബ്ദ പരിശോധനയാണ്.",en:"Hello! This is a quick voice test. Type your script and press generate."};
-let voices=[],cur=null,eleven=false,src='all';
+let voices=[],cur=null,eleven=false,gemini=false,src='all';const previewCache={};
 const LN=new Intl.DisplayNames(['en'],{type:'language'}),RN=new Intl.DisplayNames(['en'],{type:'region'});
 const lc=l=>l.split('-')[0];
-const lname=l=>{try{return LN.of(lc(l))}catch(e){return l}};
-const rname=l=>{try{return l.includes('-')?RN.of(l.split('-')[1]):''}catch(e){return ''}};
+const lname=l=>{if(l==='multi')return 'Multilingual';try{return LN.of(lc(l))}catch(e){return l}};
+const pn=v=>({eleven:'ElevenLabs',gemini:'Natural (Gemini)',edge:'Basic'}[v.provider]);
+const rname=l=>{try{return l.includes('-')&&l!=='multi'?RN.of(l.split('-')[1]):''}catch(e){return ''}};
 const grad=s=>{let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))%360;return`linear-gradient(135deg,hsl(${h},75%,62%),hsl(${(h+70)%360},70%,42%))`};
-const sample=v=>SAMPLES[lc(v.locale||'en')]||SAMPLES.en;
+const sample=v=>v.locale==='multi'?(SAMPLES[$('#lang').value||'te']||SAMPLES.te):(SAMPLES[lc(v.locale||'en')]||SAMPLES.en);
 const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(m,err){const t=$('#toast');t.textContent=m;t.className=err?'err':'';t.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display='none',err?6000:2200)}
 /* nav */
@@ -136,9 +151,9 @@ const DB=new Promise((res,rej)=>{try{const r=indexedDB.open('voicestudio',1);r.o
 const dbx=async(mode,f)=>{try{const d=await DB;return await new Promise((res,rej)=>{const t=d.transaction('h',mode);const q=f(t.objectStore('h'));t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)})}catch(e){return []}};
 /* player */
 let playing=null;
-function player(url,title,sub,extra=''){
+function player(url,title,sub,extra='',ext='mp3'){
   const d=document.createElement('div');d.className='res';
-  d.innerHTML=`<button class="pp">▶</button><div class="meta"><div class="t"><b>${esc(title)}</b></div><div class="mut t" style="font-size:13px">${esc(sub)}</div><div class="bar"><div></div></div></div><a class="btn ghost sm" style="text-decoration:none" download="${esc(title)}.mp3" href="${url}">Download</a>${extra}`;
+  d.innerHTML=`<button class="pp">▶</button><div class="meta"><div class="t"><b>${esc(title)}</b></div><div class="mut t" style="font-size:13px">${esc(sub)}</div><div class="bar"><div></div></div></div><a class="btn ghost sm" style="text-decoration:none" download="${esc(title)}.${ext}" href="${url}">Download</a>${extra}`;
   const a=new Audio(url),b=d.querySelector('.pp'),f=d.querySelector('.bar>div');
   b.onclick=()=>{if(a.paused){if(playing&&playing!==a)playing.pause();playing=a;a.play()}else a.pause()};
   a.onplay=()=>b.textContent='❚❚';a.onpause=a.onended=()=>b.textContent='▶';
@@ -148,32 +163,33 @@ function player(url,title,sub,extra=''){
 }
 /* voice */
 function setCur(v){cur=v;
-  $('#cur').innerHTML=`<div class="av" style="background:${grad(v.id)}"></div><div style="flex:1;min-width:0"><div class="nm">${esc(v.name)}</div><div class="mut" style="font-size:13px">${lname(v.locale)} · ${v.gender||''} · ${v.provider==='eleven'?'ElevenLabs':'Free'}</div></div><span class="mut">⌄</span>`;
-  $('#edgeSet').style.display=v.provider==='eleven'?'none':'';$('#elSet').style.display=v.provider==='eleven'?'':'none';
+  $('#cur').innerHTML=`<div class="av" style="background:${grad(v.id)}"></div><div style="flex:1;min-width:0"><div class="nm">${esc(v.name)}</div><div class="mut" style="font-size:13px">${lname(v.locale)} · ${v.gender||''} · ${pn(v)}</div></div><span class="mut">⌄</span>`;
+  $('#edgeSet').style.display=v.provider==='edge'?'':'none';$('#elSet').style.display=v.provider==='eleven'?'':'none';$('#gemSet').style.display=v.provider==='gemini'?'':'none';
   try{localStorage.setItem('voice',v.provider+':'+v.id)}catch(e){}
 }
-async function synth(v,text){
-  const body={provider:v.provider,voice:v.id,text,rate:+$('#rate').value,pitch:+$('#pitch').value,volume:+$('#vol').value,model:$('#model').value,stability:+$('#stab').value,similarity:+$('#sim').value};
+async function synth(v,text,isPreview){
+  const style=isPreview?'':($('#styleCustom').value.trim()||$('#stylePreset').value);
+  const body={provider:v.provider,voice:v.id,text,style,rate:+$('#rate').value,pitch:+$('#pitch').value,volume:+$('#vol').value,model:$('#model').value,stability:+$('#stab').value,similarity:+$('#sim').value};
   const r=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!r.ok){let m='Generation failed';try{m=(await r.json()).error}catch(e){}throw new Error(m)}
   return await r.blob();
 }
 /* library */
 function renderTabs(){
-  const t=[['all','All'],['edge','Free voices']];if(eleven)t.push(['eleven','My ElevenLabs']);
+  const t=[['all','All']];if(gemini)t.push(['gemini','Natural voices']);t.push(['edge','Basic voices']);if(eleven)t.push(['eleven','My ElevenLabs']);
   $('#srcTabs').innerHTML=t.map(([k,n])=>`<button class="chip ${src===k?'on':''}" data-k="${k}">${n}</button>`).join('');
   $$('#srcTabs .chip').forEach(b=>b.onclick=()=>{src=b.dataset.k;renderTabs();renderList()});
 }
 function renderList(){
   const q=$('#q').value.toLowerCase(),L=$('#lang').value,G=$('#gen2').value;
-  const list=voices.filter(v=>(src==='all'||v.provider===src)&&(!L||lc(v.locale)===L)&&(!G||v.gender===G)&&`${v.name} ${v.gender} ${v.locale} ${lname(v.locale)} ${(v.tags||[]).join(' ')}`.toLowerCase().includes(q));
+  const list=voices.filter(v=>(src==='all'||v.provider===src)&&(!L||lc(v.locale)===L||v.locale==='multi')&&(!G||v.gender===G)&&`${v.name} ${v.gender} ${v.locale} ${lname(v.locale)} ${(v.tags||[]).join(' ')}`.toLowerCase().includes(q)).sort((a,b)=>(b.featured?1:0)-(a.featured?1:0));
   $('#vcount').textContent=list.length+' voices';
   const box=$('#vlist');box.innerHTML=list.length?'':'<div class="empty">No voices match.</div>';
   list.forEach(v=>{
     const d=document.createElement('div');d.className='vrow';
-    d.innerHTML=`<div class="av" style="background:${grad(v.id)}"></div><div class="info"><div class="nm">${esc(v.name)}</div><div class="mut" style="font-size:13px">${lname(v.locale)}${rname(v.locale)?' · '+rname(v.locale):''} · ${v.gender||'—'}</div><div>${(v.tags||[]).map(t=>`<span class="pill">${esc(t)}</span>`).join('')}<span class="pill">${v.provider==='eleven'?'ElevenLabs':'Free'}</span></div></div><button class="btn ghost sm pv">▶ Preview</button><button class="btn sm use">Use voice</button>`;
+    d.innerHTML=`<div class="av" style="background:${grad(v.id)}"></div><div class="info"><div class="nm">${esc(v.name)}</div><div class="mut" style="font-size:13px">${lname(v.locale)}${rname(v.locale)?' · '+rname(v.locale):''} · ${v.gender||'—'}</div><div>${(v.tags||[]).map(t=>`<span class="pill">${esc(t)}</span>`).join('')}<span class="pill">${pn(v)}</span></div></div><button class="btn ghost sm pv">▶ Preview</button><button class="btn sm use">Use voice</button>`;
     d.querySelector('.use').onclick=()=>{setCur(v);show('tts');toast('Voice set to '+v.name)};
-    d.querySelector('.pv').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.textContent='…';try{const a=new Audio(URL.createObjectURL(await synth(v,sample(v))));if(playing)playing.pause();playing=a;a.play()}catch(x){toast(x.message,1)}b.disabled=false;b.textContent='▶ Preview'};
+    d.querySelector('.pv').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.textContent='…';try{const k=v.provider+v.id+(v.locale==='multi'?($('#lang').value||'te'):'');if(!previewCache[k])previewCache[k]=await synth(v,sample(v),true);const a=new Audio(URL.createObjectURL(previewCache[k]));if(playing)playing.pause();playing=a;a.play()}catch(x){toast(x.message,1)}b.disabled=false;b.textContent='▶ Preview'};
     box.appendChild(d);
   });
 }
@@ -183,7 +199,7 @@ async function renderHist(){
   const box=$('#hlist');box.innerHTML=items.length?'':'<div class="empty">Nothing generated yet.</div>';
   items.forEach(it=>{
     const del=`<button class="btn ghost sm del">Delete</button>`;
-    const el=player(URL.createObjectURL(it.blob),it.voice,`${new Date(it.ts).toLocaleString()} · ${it.text.slice(0,80)}`,del);
+    const el=player(URL.createObjectURL(it.blob),it.voice,`${new Date(it.ts).toLocaleString()} · ${it.text.slice(0,80)}`,del,it.blob.type.includes('wav')?'wav':'mp3');
     el.querySelector('.del').onclick=async()=>{await dbx('readwrite',s=>s.delete(it.id));el.remove()};
     box.appendChild(el);
   });
@@ -195,7 +211,7 @@ async function generate(){
   const b=$('#gen');b.disabled=true;b.innerHTML='<span class="spin"></span>Generating…';
   try{
     const blob=await synth(cur,text),url=URL.createObjectURL(blob);
-    const el=player(url,cur.name,text.slice(0,90));$('#latest').prepend(el);el._audio.play();
+    const el=player(url,cur.name,text.slice(0,90),'',blob.type.includes('wav')?'wav':'mp3');$('#latest').prepend(el);el._audio.play();
     dbx('readwrite',s=>s.put({id:Date.now()+''+Math.random(),ts:Date.now(),voice:cur.name,text,blob}));
   }catch(e){toast(e.message,1)}
   b.disabled=false;b.textContent='Generate speech';
@@ -213,13 +229,13 @@ $('#reset').onclick=()=>{[['rate',0],['pitch',0],['vol',0],['stab',.5],['sim',.7
 /* init */
 (async()=>{
   try{
-    const r=await(await fetch('/api/voices')).json();voices=r.voices;eleven=r.eleven;
+    const r=await(await fetch('/api/voices')).json();voices=r.voices;eleven=r.eleven;gemini=r.gemini;$('#gemHint').style.display=gemini?'none':'';if(gemini)src='gemini';
     r.errors.forEach(e=>toast(e,1));
-    const langs=[...new Set(voices.map(v=>lc(v.locale)))].sort((a,b)=>lname(a).localeCompare(lname(b)));
+    const langs=[...new Set(voices.map(v=>lc(v.locale)))].filter(l=>l!=='multi').sort((a,b)=>lname(a).localeCompare(lname(b)));
     $('#lang').innerHTML='<option value="">All languages</option>'+langs.map(l=>`<option value="${l}">${lname(l)}</option>`).join('');
     $('#lang').value=langs.includes('te')?'te':'';
     let s=null;try{s=localStorage.getItem('voice')}catch(e){}
-    const v=voices.find(x=>x.provider+':'+x.id===s)||voices.find(x=>x.locale==='te-IN')||voices[0];
+    const v=voices.find(x=>x.provider+':'+x.id===s)||voices.find(x=>x.featured)||voices.find(x=>x.locale==='te-IN')||voices[0];
     if(v)setCur(v);else $('#cur').innerHTML='<div class="nm">No voices loaded</div>';
   }catch(e){toast('Could not load voices',1);$('#cur').innerHTML='<div class="nm">No voices loaded</div>'}
   renderTabs();renderList();
