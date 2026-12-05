@@ -120,6 +120,38 @@ GEMINI_VOICES = [
 ]
 
 
+def _api(method, path, body=None):
+    req = urllib.request.Request(
+        "https://generativelanguage.googleapis.com/v1beta/" + path,
+        data=json.dumps(body).encode() if body is not None else None, method=method,
+        headers={"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=170) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Gemini API {e.code}: {e.read().decode('utf8', 'replace')[:500]}")
+
+
+def custom_voices():
+    """Voices the user replicated (their own voice), stored in their Google project."""
+    if "custom" not in _cache:
+        try:
+            data = _api("GET", "voices?type=replicated")
+        except Exception:
+            return []
+        out = []
+        for v in (data.get("voices") or []):
+            vid = v.get("id") or str(v.get("name", "")).split("/")[-1]
+            if not str(vid).startswith("voice_"):
+                continue
+            out.append({"provider": "gemini", "id": vid, "locale": "multi", "gender": "",
+                        "name": v.get("display_name") or v.get("displayName") or "My voice",
+                        "tags": ["My voice", "Cloned"], "featured": True, "custom": True})
+        _cache["custom"] = out
+    return _cache["custom"]
+
+
 def gemini_voices():
     return [{
         "provider": "gemini", "id": n, "name": n, "locale": "multi", "gender": g,
@@ -131,7 +163,7 @@ def gemini_voices():
 def api_voices():
     voices, errors = [], []
     if GEMINI_KEY:
-        voices += gemini_voices()
+        voices += custom_voices() + gemini_voices()
     try:
         voices += edge_voices()
     except Exception as e:  # network down etc.
@@ -272,7 +304,9 @@ def gemini_one(text, voice, style):
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {
                     "responseModalities": ["AUDIO"],
-                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
+                    "speechConfig": {"voiceConfig": (
+                        {"voice": voice} if voice.startswith("voice_")
+                        else {"prebuiltVoiceConfig": {"voiceName": voice}})},
                 },
             })
         audio = _find_audio(data)
@@ -286,6 +320,40 @@ def gemini_one(text, voice, style):
 
 def gemini_synth(text, voice, style):
     return merge_wavs([gemini_one(c, voice, style) for c in split_text(text)])
+
+
+@app.post("/api/replicate")
+def api_replicate():
+    """Create a replicated voice from the user's reference clip + spoken consent clip."""
+    if not GEMINI_KEY:
+        return jsonify({"error": "GEMINI_API_KEY is not set on the server."}), 400
+    d = request.get_json(force=True)
+    if not d.get("source") or not d.get("consent"):
+        return jsonify({"error": "Both the reference and the consent recording are required."}), 400
+    name = (d.get("name") or "My voice").strip()[:60] or "My voice"
+    try:
+        res = _api("POST", "voices", {"store": True, "voice": {
+            "model": GEMINI_MODEL, "type": "replicated", "display_name": name,
+            "replicated": {
+                "source_audio": {"mime_type": "audio/wav", "data": d["source"]},
+                "consent_audio": {"mime_type": "audio/wav", "data": d["consent"]},
+            }}})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    _cache.pop("custom", None)
+    return jsonify({"id": res.get("id") or str(res.get("name", "")).split("/")[-1], "name": name})
+
+
+@app.delete("/api/replicate/<vid>")
+def api_replicate_delete(vid):
+    if not GEMINI_KEY or not re.fullmatch(r"voice_[A-Za-z0-9_-]+", vid):
+        return jsonify({"error": "Invalid voice."}), 400
+    try:
+        _api("DELETE", "voices/" + vid)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    _cache.pop("custom", None)
+    return jsonify({"ok": True})
 
 
 @app.post("/api/tts")

@@ -8,6 +8,9 @@
 html,body{height:100%}
 body{margin:0;font:14.5px/1.45 Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--ink);background:var(--bg);display:flex}
 button{font:inherit;cursor:pointer}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.step{padding:18px 20px}
+.rec{background:#b42318!important;color:#fff!important;border-color:#b42318!important}
 /* sidebar */
 aside{width:236px;flex:none;border-right:1px solid var(--bd);background:var(--panel);padding:16px 12px;display:flex;flex-direction:column;gap:2px}
 .brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:17px;padding:4px 10px 18px;letter-spacing:-.3px}
@@ -67,6 +70,7 @@ input[type=text]:focus,select:focus{border-color:#999}
   <div class="brand"><div class="logo"><i style="height:8px"></i><i style="height:16px"></i><i style="height:11px"></i><i style="height:20px"></i><i style="height:7px"></i></div><b>Voice Studio</b></div>
   <button class="nav on" data-v="tts"><svg viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/></svg><span>Text to Speech</span></button>
   <button class="nav" data-v="lib"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/></svg><span>Voice Library</span></button>
+  <button class="nav" data-v="clone"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>My Voice</span></button>
   <button class="nav" data-v="hist"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg><span>History</span></button>
   <div class="grow"></div>
   <div class="foot">Natural voices · WAV / MP3 export</div>
@@ -122,6 +126,26 @@ input[type=text]:focus,select:focus{border-color:#999}
   <div class="lib-top"><input type="text" id="q" placeholder="Search voices by name, language, gender or style…"><select id="lang" style="max-width:230px"></select><select id="gen2" style="max-width:150px"><option value="">Any gender</option><option>Female</option><option>Male</option></select></div>
   <div class="mut" id="vcount" style="margin-bottom:6px"></div>
   <div id="vlist"></div>
+</div></section>
+<!-- MY VOICE -->
+<section class="view" id="v-clone"><div class="col">
+  <h1>My Voice</h1>
+  <div class="mut" style="margin:-8px 0 16px;max-width:640px">Create a voice from your own recording. Only use your own voice, or the voice of someone who has agreed. Google checks that the consent recording matches the reference voice.</div>
+  <div class="card step" style="max-width:720px">
+    <div class="lab" style="margin-top:0">Voice name</div><input type="text" id="cName" value="My voice">
+    <div class="lab">1. Reference recording <span>10–30 s of clean speech, one person</span></div>
+    <input type="file" id="cRef" accept="audio/*,.mp3,.wav,.m4a">
+    <div class="mut" id="cRefInfo" style="margin-top:8px;font-size:13px"></div>
+    <audio id="cRefAud" controls style="width:100%;display:none;margin-top:8px"></audio>
+    <div class="lab">2. Consent recording <span>same voice, same mic and room</span></div>
+    <div class="res" style="margin:0 0 12px"><div class="meta"><div class="mut" style="font-size:13px">Read this out loud, clearly, in English:</div><b style="white-space:normal">“I am the owner of this voice and I consent to Google using this voice to create a synthetic voice model.”</b></div></div>
+    <div class="row"><button class="btn ghost" id="cRec">● Record</button><span class="mut">or upload a file</span><input type="file" id="cCon" accept="audio/*,.mp3,.wav,.m4a" style="flex:1;min-width:180px"></div>
+    <div class="mut" id="cConInfo" style="margin-top:8px;font-size:13px"></div>
+    <audio id="cConAud" controls style="width:100%;display:none;margin-top:8px"></audio>
+    <button class="btn" id="cCreate" style="margin-top:22px" disabled>Create my voice</button>
+  </div>
+  <h2 style="margin:30px 0 4px;font-size:18px">Your voices</h2>
+  <div id="cList"></div>
 </div></section>
 <!-- HISTORY -->
 <section class="view" id="v-hist"><div class="col">
@@ -226,6 +250,67 @@ const out={rate:'#rv',pitch:'#pv',vol:'#vv',stab:'#sv',sim:'#siv'};
 Object.keys(out).forEach(k=>$('#'+k).oninput=()=>$(out[k]).textContent=fmt[k]($('#'+k).value));
 $('#reset').onclick=()=>{[['rate',0],['pitch',0],['vol',0],['stab',.5],['sim',.75]].forEach(([k,v])=>{$('#'+k).value=v;$('#'+k).oninput()})};
 ['q','lang','gen2'].forEach(i=>$('#'+i).addEventListener('input',renderList));
+/* my voice */
+const AC=window.AudioContext||window.webkitAudioContext;
+let refWav=null,conWav=null;
+async function decodeBlob(b){const ctx=new AC();try{return await ctx.decodeAudioData(await b.arrayBuffer())}finally{ctx.close()}}
+async function mono24(ab){const oc=new OfflineAudioContext(1,Math.max(1,Math.ceil(ab.duration*24000)),24000);const s=oc.createBufferSource();s.buffer=ab;s.connect(oc.destination);s.start();return (await oc.startRendering()).getChannelData(0)}
+function bestWindow(f,sec){const R=24000,n=sec*R;if(f.length<=n)return f;const fr=Math.floor(R/4),cnt=Math.floor(f.length/fr),act=[];
+  for(let i=0;i<cnt;i++){let e=0;for(let j=i*fr;j<(i+1)*fr;j++)e+=f[j]*f[j];act.push(Math.sqrt(e/fr)>0.015?1:0)}
+  const w=sec*4;let sum=0,best=-1,at=0;for(let i=0;i<cnt;i++){sum+=act[i];if(i>=w)sum-=act[i-w];if(i>=w-1&&sum>best){best=sum;at=i-w+1}}
+  return f.subarray(at*fr,at*fr+n)}
+function wavBytes(f){const n=f.length,b=new ArrayBuffer(44+n*2),v=new DataView(b),w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,24000,true);v.setUint32(28,48000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++){const s=Math.max(-1,Math.min(1,f[i]));v.setInt16(44+i*2,s<0?s*0x8000:s*0x7fff,true)}return new Uint8Array(b)}
+const b64=u=>{let s='';for(let i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s)};
+function ready(){$('#cCreate').disabled=!(refWav&&conWav)}
+async function loadClip(blob,kind){
+  const info=$(kind==='ref'?'#cRefInfo':'#cConInfo'),aud=$(kind==='ref'?'#cRefAud':'#cConAud');
+  info.textContent='Processing…';
+  try{
+    let f=await mono24(await decodeBlob(blob));const total=f.length/24000;
+    f=kind==='ref'?bestWindow(f,25):f.subarray(0,24000*20);
+    const dur=f.length/24000,w=wavBytes(f);
+    if(kind==='ref'){if(dur<10){info.textContent=`Too short (${dur.toFixed(1)} s). Use 10–30 seconds of speech.`;refWav=null;ready();return}refWav=w;
+      info.textContent=`Using ${dur.toFixed(0)} s of your ${total.toFixed(0)} s recording (the clearest speech part), converted to 24 kHz mono WAV.`}
+    else{if(dur<2){info.textContent='Too short. Read the whole sentence.';conWav=null;ready();return}conWav=w;info.textContent=`Consent recording: ${dur.toFixed(1)} s. Listen to check it is clear.`}
+    aud.src=URL.createObjectURL(new Blob([w],{type:'audio/wav'}));aud.style.display='block';ready();
+  }catch(e){info.textContent='Could not read that audio file.';toast('Could not read that audio file',1)}
+}
+$('#cRef').onchange=e=>e.target.files[0]&&loadClip(e.target.files[0],'ref');
+$('#cCon').onchange=e=>e.target.files[0]&&loadClip(e.target.files[0],'con');
+let mr=null,chunks=[];
+$('#cRec').onclick=async()=>{
+  const b=$('#cRec');
+  if(mr&&mr.state==='recording'){mr.stop();return}
+  try{
+    const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false}});
+    chunks=[];mr=new MediaRecorder(st);mr.ondataavailable=e=>chunks.push(e.data);
+    mr.onstop=()=>{st.getTracks().forEach(t=>t.stop());b.textContent='● Record again';b.classList.remove('rec');loadClip(new Blob(chunks),'con')};
+    mr.start();b.textContent='■ Stop';b.classList.add('rec');
+  }catch(e){toast('Microphone not available. Allow mic access or upload a file instead.',1)}
+};
+$('#cCreate').onclick=async()=>{
+  const b=$('#cCreate');b.disabled=true;b.innerHTML='<span class="spin"></span>Creating voice…';
+  try{
+    const r=await fetch('/api/replicate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('#cName').value,source:b64(refWav),consent:b64(conWav)})});
+    const d=await r.json();if(!r.ok)throw new Error(d.error||'Failed');
+    toast('Voice created');await reloadVoices(d.id);
+  }catch(e){toast(e.message,1)}
+  b.textContent='Create my voice';ready();
+};
+function renderMine(){
+  const mine=voices.filter(v=>v.custom),box=$('#cList');
+  box.innerHTML=mine.length?'':'<div class="empty" style="text-align:left;padding:12px 0">No custom voices yet.</div>';
+  mine.forEach(v=>{const d=document.createElement('div');d.className='vrow';
+    d.innerHTML=`<div class="av" style="background:${grad(v.id)}"></div><div class="info"><div class="nm">${esc(v.name)}</div><div class="mut" style="font-size:13px">Your voice · ${esc(v.id)}</div></div><button class="btn sm use">Use voice</button><button class="btn ghost sm del">Delete</button>`;
+    d.querySelector('.use').onclick=()=>{setCur(v);show('tts')};
+    d.querySelector('.del').onclick=async()=>{if(!confirm('Delete this voice from your Google project?'))return;const r=await fetch('/api/replicate/'+v.id,{method:'DELETE'});if(r.ok){toast('Deleted');await reloadVoices()}else toast('Delete failed',1)};
+    box.appendChild(d)})}
+async function reloadVoices(selectId){
+  const r=await(await fetch('/api/voices')).json();voices=r.voices;renderTabs();renderList();renderMine();
+  const v=selectId&&voices.find(x=>x.id===selectId);if(v){setCur(v);show('tts')}
+}
 /* init */
 (async()=>{
   try{
@@ -238,6 +323,7 @@ $('#reset').onclick=()=>{[['rate',0],['pitch',0],['vol',0],['stab',.5],['sim',.7
     const v=voices.find(x=>x.provider+':'+x.id===s)||voices.find(x=>x.featured)||voices.find(x=>x.locale==='te-IN')||voices[0];
     if(v)setCur(v);else $('#cur').innerHTML='<div class="nm">No voices loaded</div>';
   }catch(e){toast('Could not load voices',1);$('#cur').innerHTML='<div class="nm">No voices loaded</div>'}
-  renderTabs();renderList();
+  renderTabs();renderList();renderMine();
+  if(location.hash==='#clone')show('clone');
 })();
 </script></body></html>
