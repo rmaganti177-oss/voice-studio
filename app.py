@@ -20,6 +20,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 
@@ -74,26 +75,45 @@ def edge_voices():
     return _cache["edge"]
 
 
+def _el_get(path):
+    req = urllib.request.Request("https://api.elevenlabs.io" + path, headers={"xi-api-key": EL_KEY})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
 def eleven_voices():
+    """Every voice in the user's ElevenLabs account (premade, cloned, saved from the library)."""
     if not EL_KEY:
         return []
     if "eleven" not in _cache:
-        req = urllib.request.Request("https://api.elevenlabs.io/v1/voices",
-                                     headers={"xi-api-key": EL_KEY})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            data = json.load(r)
+        raw, token = [], None
+        try:  # v2 with paging, 100 per page
+            for _ in range(50):
+                path = "/v2/voices?page_size=100&include_total_count=false"
+                if token:
+                    path += "&next_page_token=" + urllib.parse.quote(token)
+                data = _el_get(path)
+                raw += data.get("voices", [])
+                token = data.get("next_page_token")
+                if not data.get("has_more") or not token:
+                    break
+        except Exception:
+            raw = _el_get("/v1/voices").get("voices", [])  # legacy fallback
         out = []
-        for v in data.get("voices", []):
+        for v in raw:
             labels = v.get("labels", {}) or {}
+            cat = v.get("category") or ""
             out.append({
                 "provider": "eleven",
                 "id": v["voice_id"],
                 "name": v["name"],
-                "locale": labels.get("language", "multi"),
+                "locale": "multi",
                 "gender": (labels.get("gender") or "").capitalize(),
-                "tags": [x for x in [labels.get("accent"), labels.get("descriptive"),
+                "tags": [x for x in [cat.capitalize() if cat else None, labels.get("language"),
+                                     labels.get("accent"), labels.get("descriptive"),
                                      labels.get("use_case")] if x],
                 "preview": v.get("preview_url"),
+                "featured": cat in ("cloned", "professional", "generated"),
             })
         _cache["eleven"] = out
     return _cache["eleven"]

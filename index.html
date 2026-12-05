@@ -213,7 +213,7 @@ function renderList(){
     const d=document.createElement('div');d.className='vrow';
     d.innerHTML=`<div class="av" style="background:${grad(v.id)}"></div><div class="info"><div class="nm">${esc(v.name)}</div><div class="mut" style="font-size:13px">${lname(v.locale)}${rname(v.locale)?' · '+rname(v.locale):''} · ${v.gender||'—'}</div><div>${(v.tags||[]).map(t=>`<span class="pill">${esc(t)}</span>`).join('')}<span class="pill">${pn(v)}</span></div></div><button class="btn ghost sm pv">▶ Preview</button><button class="btn sm use">Use voice</button>`;
     d.querySelector('.use').onclick=()=>{setCur(v);show('tts');toast('Voice set to '+v.name)};
-    d.querySelector('.pv').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.textContent='…';try{const k=v.provider+v.id+(v.locale==='multi'?($('#lang').value||'te'):'');if(!previewCache[k])previewCache[k]=await synth(v,sample(v),true);const a=new Audio(URL.createObjectURL(previewCache[k]));if(playing)playing.pause();playing=a;a.play()}catch(x){toast(x.message,1)}b.disabled=false;b.textContent='▶ Preview'};
+    d.querySelector('.pv').onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.textContent='…';try{if(v.preview){const a=new Audio(v.preview);if(playing)playing.pause();playing=a;a.play();b.disabled=false;b.textContent='▶ Preview';return}const k=v.provider+v.id+(v.locale==='multi'?($('#lang').value||'te'):'');if(!previewCache[k])previewCache[k]=await synth(v,sample(v),true);const a=new Audio(URL.createObjectURL(previewCache[k]));if(playing)playing.pause();playing=a;a.play()}catch(x){toast(x.message,1)}b.disabled=false;b.textContent='▶ Preview'};
     box.appendChild(d);
   });
 }
