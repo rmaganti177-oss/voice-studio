@@ -10,6 +10,13 @@ body{margin:0;font:14.5px/1.45 Inter,system-ui,-apple-system,Segoe UI,Roboto,san
 button{font:inherit;cursor:pointer}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .step{padding:18px 20px}
+.ta{width:100%;border:1px solid var(--bd);border-radius:11px;padding:10px 12px;font:inherit;resize:vertical;outline:0;background:#fff}
+.ta:focus{border-color:#999}
+.thumb{width:72px;height:128px;object-fit:cover;border-radius:8px;border:1px solid var(--bd)}
+.thumb.w{width:128px;height:72px}
+.scene{margin-bottom:14px}
+.sst{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--bd);font-size:13px}
+.ok{color:#067647}
 .rec{background:#b42318!important;color:#fff!important;border-color:#b42318!important}
 /* sidebar */
 aside{width:236px;flex:none;border-right:1px solid var(--bd);background:var(--panel);padding:16px 12px;display:flex;flex-direction:column;gap:2px}
@@ -70,6 +77,7 @@ input[type=text]:focus,select:focus{border-color:#999}
   <div class="brand"><div class="logo"><i style="height:8px"></i><i style="height:16px"></i><i style="height:11px"></i><i style="height:20px"></i><i style="height:7px"></i></div><b>Voice Studio</b></div>
   <button class="nav on" data-v="tts"><svg viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/></svg><span>Text to Speech</span></button>
   <button class="nav" data-v="lib"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/></svg><span>Voice Library</span></button>
+  <button class="nav" data-v="video"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3"/></svg><span>Video</span></button>
   <button class="nav" data-v="clone"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>My Voice</span></button>
   <button class="nav" data-v="hist"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg><span>History</span></button>
   <div class="grow"></div>
@@ -127,6 +135,34 @@ input[type=text]:focus,select:focus{border-color:#999}
   <div class="mut" id="vcount" style="margin-bottom:6px"></div>
   <div id="vlist"></div>
 </div></section>
+<!-- VIDEO -->
+<section class="view" id="v-video"><div class="col">
+  <h1>Video</h1>
+  <div class="mut" style="margin:-8px 0 16px;max-width:680px">Give your scenes and get a finished video: AI pictures or clips, your chosen voice-over, and subtitles.</div>
+  <div class="res" id="vWarn" style="display:none;margin:0 0 14px"><div class="meta"><b>Video needs the Gemini key.</b><div class="mut" style="font-size:13px;white-space:normal">Add GEMINI_API_KEY in your server settings. It is used for the pictures and for splitting scripts into scenes.</div></div></div>
+  <div class="card step" style="max-width:820px">
+    <div class="lab" style="margin-top:0">Look</div>
+    <div class="row" id="gStyle"><button class="chip on" data-v="2d">2D animation</button><button class="chip" data-v="3d">3D animation</button><button class="chip" data-v="cinematic">Cinematic</button></div>
+    <div class="lab">Format</div>
+    <div class="row" id="gAspect"><button class="chip on" data-v="9:16">Vertical 9:16 (Shorts)</button><button class="chip" data-v="16:9">Wide 16:9</button></div>
+    <div class="lab">Method</div>
+    <div class="row" id="gEngine"><button class="chip on" data-v="stills">Animated pictures</button><button class="chip" data-v="clips">AI video clips (beta)</button></div>
+    <div class="mut" id="gEngineNote" style="font-size:12px;margin-top:6px">Each scene is an AI picture with camera motion. Fast and low cost.</div>
+    <div class="lab">Characters and look <span>keeps scenes consistent (optional)</span></div>
+    <textarea class="ta" id="vBible" rows="2" placeholder="e.g. A 10-year-old boy with short black hair, red shirt, brown eyes; warm golden village setting"></textarea>
+    <div class="lab">Voice-over</div>
+    <div class="row"><b id="vVoice">—</b><button class="btn ghost sm" id="vVoiceBtn">Change voice</button><label class="row" style="margin-left:auto"><input type="checkbox" id="vSubs" checked> Burn in subtitles</label></div>
+  </div>
+  <div class="card step" style="max-width:820px;margin-top:14px">
+    <div class="lab" style="margin-top:0">Paste a script <span>I will split it into scenes</span></div>
+    <textarea class="ta" id="vScript" rows="5" placeholder="Paste your full script here (Telugu or English). Or skip this and fill the scenes below yourself."></textarea>
+    <div class="row" style="margin-top:10px"><button class="btn ghost" id="vSplit">Split into scenes</button><span class="mut" id="vSplitInfo" style="font-size:13px"></span></div>
+  </div>
+  <h2 style="margin:24px 0 10px;font-size:18px">Scenes</h2>
+  <div id="vScenes" style="max-width:820px"></div>
+  <div class="row" style="max-width:820px;margin-bottom:8px"><button class="btn ghost" id="vAdd">+ Add scene</button><span class="sp"></span><button class="btn" id="vGo">Make video</button></div>
+  <div id="vJob" style="max-width:820px;margin-top:18px"></div>
+</div></section>
 <!-- MY VOICE -->
 <section class="view" id="v-clone"><div class="col">
   <h1>My Voice</h1>
@@ -168,7 +204,7 @@ const sample=v=>v.locale==='multi'?(SAMPLES[$('#lang').value||'te']||SAMPLES.te)
 const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(m,err){const t=$('#toast');t.textContent=m;t.className=err?'err':'';t.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display='none',err?6000:2200)}
 /* nav */
-function show(v){$$('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));$$('.nav').forEach(e=>e.classList.toggle('on',e.dataset.v===v));if(v==='hist')renderHist()}
+function show(v){if(v==='video')setTimeout(()=>{try{vVoiceShow()}catch(e){}},0);$$('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));$$('.nav').forEach(e=>e.classList.toggle('on',e.dataset.v===v));if(v==='hist')renderHist()}
 $$('.nav').forEach(b=>b.onclick=()=>show(b.dataset.v));$('#cur').onclick=()=>show('lib');
 /* history db */
 const DB=new Promise((res,rej)=>{try{const r=indexedDB.open('voicestudio',1);r.onupgradeneeded=()=>r.result.createObjectStore('h',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
@@ -311,6 +347,84 @@ async function reloadVoices(selectId){
   const r=await(await fetch('/api/voices')).json();voices=r.voices;renderTabs();renderList();renderMine();
   const v=selectId&&voices.find(x=>x.id===selectId);if(v){setCur(v);show('tts')}
 }
+/* video */
+let vStyle='2d',vAspect='9:16',vEngine='stills',vScenes=[{narration:'',visual:'',subtitle:''}],vTimer=null,vBusy=false,vJobId=null;
+try{const s=JSON.parse(localStorage.getItem('vs_scenes')||'null');if(Array.isArray(s)&&s.length)vScenes=s;$('#vBible').value=localStorage.getItem('vs_bible')||''}catch(e){}
+const saveDraft=()=>{try{localStorage.setItem('vs_scenes',JSON.stringify(vScenes));localStorage.setItem('vs_bible',$('#vBible').value)}catch(e){}};
+function chips(id,fn){$$('#'+id+' .chip').forEach(b=>b.onclick=()=>{$$('#'+id+' .chip').forEach(x=>x.classList.toggle('on',x===b));fn(b.dataset.v)})}
+chips('gStyle',v=>vStyle=v);chips('gAspect',v=>vAspect=v);
+chips('gEngine',v=>{vEngine=v;$('#gEngineNote').textContent=v==='clips'?'Real moving clips from Google\'s video model, one per scene. Slower (minutes per scene) and costs more. Beta.':'Each scene is an AI picture with camera motion. Fast and low cost.'});
+$('#vBible').oninput=saveDraft;
+function vVoiceShow(){$('#vVoice').textContent=cur?`${cur.name} (${pn(cur)})`:'—'}
+$('#vVoiceBtn').onclick=()=>show('lib');
+function renderVScenes(){
+  const box=$('#vScenes');box.innerHTML='';
+  vScenes.forEach((s,i)=>{
+    const d=document.createElement('div');d.className='card step scene';
+    d.innerHTML=`<div class="row"><b>Scene ${i+1}</b><span class="sp"></span><button class="btn ghost sm up">↑</button><button class="btn ghost sm dn">↓</button><button class="btn ghost sm rm">Remove</button></div>
+    <div class="lab">Narration <span>what the voice says</span></div><textarea class="ta sn" rows="3"></textarea>
+    <div class="lab">Visual <span>what we see (English works best)</span></div><textarea class="ta sv" rows="2"></textarea>
+    <div class="lab">Subtitle <span>shown on screen</span></div><input type="text" class="ss">
+    <div class="row" style="margin-top:12px"><button class="btn ghost sm pi">Preview picture</button><img class="thumb ${vAspect==='16:9'?'w':''}" style="display:none"></div>`;
+    const sn=d.querySelector('.sn'),sv=d.querySelector('.sv'),ss=d.querySelector('.ss');
+    sn.value=s.narration;sv.value=s.visual;ss.value=s.subtitle;
+    sn.oninput=()=>{s.narration=sn.value;saveDraft()};sv.oninput=()=>{s.visual=sv.value;saveDraft()};ss.oninput=()=>{s.subtitle=ss.value;saveDraft()};
+    d.querySelector('.up').onclick=()=>{if(i>0){[vScenes[i-1],vScenes[i]]=[vScenes[i],vScenes[i-1]];saveDraft();renderVScenes()}};
+    d.querySelector('.dn').onclick=()=>{if(i<vScenes.length-1){[vScenes[i+1],vScenes[i]]=[vScenes[i],vScenes[i+1]];saveDraft();renderVScenes()}};
+    d.querySelector('.rm').onclick=()=>{vScenes.splice(i,1);if(!vScenes.length)vScenes.push({narration:'',visual:'',subtitle:''});saveDraft();renderVScenes()};
+    d.querySelector('.pi').onclick=async e=>{
+      const b=e.currentTarget,im=d.querySelector('.thumb');if(!(s.visual||s.narration).trim()){toast('Describe what to show first',1);return}
+      b.disabled=true;b.textContent='Drawing…';
+      try{const r=await fetch('/api/video/image',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({visual:s.visual||s.narration,style:vStyle,aspect:vAspect,bible:$('#vBible').value})});
+        if(!r.ok)throw new Error((await r.json()).error);im.src=URL.createObjectURL(await r.blob());im.style.display='block'}catch(x){toast(x.message,1)}
+      b.disabled=false;b.textContent='Preview picture'};
+    box.appendChild(d)});
+}
+$('#vAdd').onclick=()=>{vScenes.push({narration:'',visual:'',subtitle:''});saveDraft();renderVScenes()};
+$('#vSplit').onclick=async()=>{
+  const script=$('#vScript').value.trim();if(!script){toast('Paste a script first',1);return}
+  const b=$('#vSplit');b.disabled=true;b.innerHTML='<span class="spin" style="border-color:#0004;border-top-color:#000"></span>Splitting…';
+  try{const r=await fetch('/api/video/split',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({script,style:vStyle,bible:$('#vBible').value})});
+    const d=await r.json();if(!r.ok)throw new Error(d.error);
+    vScenes=d.scenes;saveDraft();renderVScenes();
+    $('#vSplitInfo').textContent=`${d.scenes.length} scenes created`+(d.used==='simple'?' (simple split: please write the visual lines)':'');
+    if(d.warning)toast(d.warning,1)}catch(e){toast(e.message,1)}
+  b.disabled=false;b.textContent='Split into scenes';
+};
+function voiceSpec(v){return{provider:v.provider,voice:v.id,style:($('#styleCustom').value.trim()||$('#stylePreset').value),rate:+$('#rate').value,pitch:+$('#pitch').value,volume:+$('#vol').value,model:$('#model').value,stability:+$('#stab').value,similarity:+$('#sim').value}}
+const SL={pending:'waiting',voice:'voice-over…',picture:'drawing…',render:'animating…',done:'done'};
+function renderJob(j){
+  const box=$('#vJob');
+  const rows=j.scenes.map((s,i)=>`<div class="sst"><span>Scene ${i+1}${s.note?` <span class="mut">· ${esc(s.note)}</span>`:''}</span><span class="${s.state==='done'?'ok':'mut'}">${s.state==='done'?'✓ ':''}${SL[s.state]||s.state}</span></div>`).join('');
+  let top=`<div class="mut" style="margin-bottom:8px">${esc(j.message||'')}</div><div class="bar"><div style="width:${Math.round((j.progress||0)*100)}%"></div></div>`;
+  let end='';
+  if(j.status==='running'||j.status==='queued')end=`<button class="btn ghost sm" id="vCancel" style="margin-top:12px">Cancel</button>`;
+  if(j.status==='error')end=`<div class="err" style="margin-top:12px;color:#b42318;font-size:13px;word-break:break-word">${esc(j.error||'Failed')}</div>`;
+  if(j.status==='done')end=`<video controls playsinline src="/api/video/${j.id}/file" style="width:100%;max-width:${vAspect==='9:16'?'340px':'720px'};border-radius:14px;margin-top:14px;background:#000"></video>
+    <div class="row" style="margin-top:12px"><a class="btn" style="text-decoration:none" href="/api/video/${j.id}/file?download=1">Download MP4</a>${j.has_srt?`<a class="btn ghost" style="text-decoration:none" href="/api/video/${j.id}/srt">Subtitles (.srt)</a>`:''}<span class="mut">${j.duration}s · files are kept for a few hours, so download now</span></div>`;
+  box.innerHTML=`<div class="card step"><b>${j.status==='done'?'Finished':j.status==='error'?'Failed':j.status==='cancelled'?'Cancelled':'Making your video'}</b>${top}<div style="margin-top:10px">${rows}</div>${end}</div>`;
+  const c=$('#vCancel');if(c)c.onclick=async()=>{await fetch('/api/video/'+j.id,{method:'DELETE'});toast('Cancelling after this step…')};
+}
+function pollJob(id){
+  clearInterval(vTimer);vJobId=id;try{sessionStorage.setItem('vs_job',id)}catch(e){}
+  const tick=async()=>{
+    let j;try{j=await(await fetch('/api/video/'+id)).json()}catch(e){return}
+    if(!j.status){clearInterval(vTimer);vBusy=false;$('#vGo').disabled=false;$('#vJob').innerHTML='';try{sessionStorage.removeItem('vs_job')}catch(e){}return}
+    renderJob(j);
+    if(['done','error','cancelled'].includes(j.status)){clearInterval(vTimer);vBusy=false;$('#vGo').disabled=false;$('#vGo').textContent='Make video'}
+  };
+  vTimer=setInterval(tick,2000);tick();
+}
+$('#vGo').onclick=async()=>{
+  if(vBusy)return;if(!cur){toast('Pick a voice first',1);return}
+  const scenes=vScenes.filter(s=>s.narration.trim());if(!scenes.length){toast('Add narration to at least one scene',1);return}
+  vBusy=true;$('#vGo').disabled=true;$('#vGo').innerHTML='<span class="spin"></span>Starting…';
+  try{
+    const r=await fetch('/api/video',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenes,style:vStyle,aspect:vAspect,engine:vEngine,subtitles:$('#vSubs').checked,bible:$('#vBible').value,voice:voiceSpec(cur)})});
+    const d=await r.json();if(!r.ok)throw new Error(d.error);pollJob(d.id);
+  }catch(e){toast(e.message,1);vBusy=false;$('#vGo').disabled=false;$('#vGo').textContent='Make video'}
+};
+renderVScenes();
 /* init */
 (async()=>{
   try{
@@ -323,7 +437,9 @@ async function reloadVoices(selectId){
     const v=voices.find(x=>x.provider+':'+x.id===s)||voices.find(x=>x.featured)||voices.find(x=>x.locale==='te-IN')||voices[0];
     if(v)setCur(v);else $('#cur').innerHTML='<div class="nm">No voices loaded</div>';
   }catch(e){toast('Could not load voices',1);$('#cur').innerHTML='<div class="nm">No voices loaded</div>'}
-  renderTabs();renderList();renderMine();
+  renderTabs();renderList();renderMine();vVoiceShow();
+  try{const c=await(await fetch('/api/video/config')).json();$('#vWarn').style.display=c.gemini?'none':''}catch(e){}
+  try{const j=sessionStorage.getItem('vs_job');if(j){vBusy=true;$('#vGo').disabled=true;pollJob(j)}}catch(e){}
   if(location.hash==='#clone')show('clone');
 })();
 </script></body></html>

@@ -376,29 +376,37 @@ def api_replicate_delete(vid):
     return jsonify({"ok": True})
 
 
+def synth_any(d):
+    """Text -> speech with any engine. Returns (audio_bytes, mimetype)."""
+    text = (d.get("text") or "").strip()
+    if not text:
+        raise ValueError("Please enter some text.")
+    prov = d.get("provider")
+    if prov == "gemini":
+        if not GEMINI_KEY:
+            raise ValueError("GEMINI_API_KEY is not set on the server.")
+        return gemini_synth(text, d["voice"], (d.get("style") or "").strip()), "audio/wav"
+    if prov == "eleven":
+        if not EL_KEY:
+            raise ValueError("ELEVENLABS_API_KEY is not set.")
+        audio = eleven_synth(text, d["voice"], d.get("model") or "eleven_v3",
+                             float(d.get("stability", 0.5)), float(d.get("similarity", 0.75)))
+    else:
+        audio = run(edge_synth(text, d["voice"], int(d.get("rate", 0)),
+                               int(d.get("pitch", 0)), int(d.get("volume", 0))))
+    if not audio:
+        raise RuntimeError("No audio returned. Check the voice and text language.")
+    return audio, "audio/mpeg"
+
+
 @app.post("/api/tts")
 def api_tts():
     d = request.get_json(force=True)
-    text = (d.get("text") or "").strip()
-    if not text:
-        return jsonify({"error": "Please enter some text."}), 400
     try:
-        if d.get("provider") == "gemini":
-            if not GEMINI_KEY:
-                return jsonify({"error": "GEMINI_API_KEY is not set on the server."}), 400
-            audio = gemini_synth(text, d["voice"], (d.get("style") or "").strip())
-            return Response(audio, mimetype="audio/wav")
-        if d.get("provider") == "eleven":
-            if not EL_KEY:
-                return jsonify({"error": "ELEVENLABS_API_KEY is not set."}), 400
-            audio = eleven_synth(text, d["voice"], d.get("model") or "eleven_multilingual_v2",
-                                 float(d.get("stability", 0.5)), float(d.get("similarity", 0.75)))
-        else:
-            audio = run(edge_synth(text, d["voice"], int(d.get("rate", 0)),
-                                   int(d.get("pitch", 0)), int(d.get("volume", 0))))
-        if not audio:
-            return jsonify({"error": "No audio returned. Check the voice and text language."}), 500
-        return Response(audio, mimetype="audio/mpeg")
+        audio, mt = synth_any(d)
+        return Response(audio, mimetype=mt)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -407,6 +415,11 @@ def api_tts():
 def index():
     return send_from_directory(os.path.dirname(os.path.abspath(__file__)), "index.html")
 
+
+import sys  # noqa: E402
+import video  # noqa: E402
+
+video.init(app, sys.modules[__name__])
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
