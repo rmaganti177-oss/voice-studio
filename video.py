@@ -19,6 +19,7 @@ import threading
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -165,7 +166,62 @@ def scene_prompt(visual, style, bible, aspect):
             f"Scene: {visual}. {orient}. No text, no captions, no logos, no watermark.")
 
 
+POLL_KEY = os.environ.get("POLLINATIONS_KEY", "").strip()
+IMAGE_PROVIDER = os.environ.get("IMAGE_PROVIDER", "auto").lower()  # auto | gemini | free
+_poll_lock = threading.Lock()
+_poll_last = [0.0]
+_gem_dead_until = [0.0]
+
+
+def free_image(prompt, aspect):
+    """Free picture source (Pollinations). Anonymous use is limited to ~1 request / 15 s."""
+    w, h = (576, 1024) if aspect == "9:16" else (1024, 576)
+    q = urllib.parse.quote(prompt[:700])
+    gap = 3 if POLL_KEY else 16
+    last = None
+    for attempt in range(4):
+        with _poll_lock:
+            wait = _poll_last[0] + gap - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            _poll_last[0] = time.time()
+            if POLL_KEY:
+                url = f"https://gen.pollinations.ai/image/{q}?width={w}&height={h}&model=flux&key={POLL_KEY}"
+            else:
+                url = (f"https://image.pollinations.ai/prompt/{q}?width={w}&height={h}"
+                       f"&model=flux&nologo=true&seed={int(time.time()) % 100000}")
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "VoiceStudio/1.0"})
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    data = r.read()
+                if data[:3] == b"\xff\xd8\xff" or data[:4] == b"\x89PNG":
+                    return data
+                last = "not an image"
+            except urllib.error.HTTPError as e:
+                last = f"HTTP {e.code}"
+            except Exception as e:
+                last = str(e)
+        time.sleep(5)
+    raise RuntimeError("Free picture service failed: " + str(last))
+
+
 def gen_image(prompt, aspect):
+    if IMAGE_PROVIDER == "free" or (IMAGE_PROVIDER == "auto" and time.time() < _gem_dead_until[0]):
+        return free_image(prompt, aspect)
+    try:
+        return gemini_image(prompt, aspect)
+    except Exception as e:
+        if IMAGE_PROVIDER == "gemini":
+            raise
+        if any(c in str(e) for c in ("429", "403", "401", "limit", "quota", "billing")):
+            _gem_dead_until[0] = time.time() + 3600
+        try:
+            return free_image(prompt, aspect)
+        except Exception as e2:
+            raise RuntimeError(f"{e} || {e2}")
+
+
+def gemini_image(prompt, aspect):
     attempts = [
         (IMAGE_MODEL, "string"), (IMAGE_MODEL, "parts"),
         (IMAGE_FALLBACK, "string"), (IMAGE_FALLBACK, "classic"),
