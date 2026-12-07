@@ -9,6 +9,7 @@ Scenes (narration + visual description) become a finished MP4:
 Rendering runs in a background job so the web request never times out.
 """
 import base64
+import io
 import json
 import os
 import re
@@ -173,52 +174,128 @@ _poll_last = [0.0]
 _gem_dead_until = [0.0]
 
 
-def free_image(prompt, aspect):
-    """Free picture source (Pollinations). Anonymous use is limited to ~1 request / 15 s."""
+LAST = {"src": ""}
+
+
+def _clean(t):
+    t = re.sub(r"[^A-Za-z0-9 ,.\-']", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _poll_get(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 VoiceStudio/1.0"})
+    with urllib.request.urlopen(req, timeout=100) as r:
+        data = r.read()
+    if data[:3] == b"\xff\xd8\xff" or data[:4] == b"\x89PNG" or data[:4] == b"RIFF":
+        return data
+    raise RuntimeError("not an image")
+
+
+def free_image(prompt, aspect, short=None):
+    """Free picture source (Pollinations), several variants; anonymous = ~1 request / 15 s."""
     w, h = (576, 1024) if aspect == "9:16" else (1024, 576)
-    q = urllib.parse.quote(prompt[:700])
-    gap = 3 if POLL_KEY else 16
+    full = _clean(prompt)[:380]
+    brief = _clean(short or prompt)[:160]
+    variants = [("flux", full), ("turbo", full), ("", brief), ("flux", brief)]
+    gap = 3 if POLL_KEY else 15
     last = None
-    for attempt in range(4):
-        with _poll_lock:
-            wait = _poll_last[0] + gap - time.time()
-            if wait > 0:
-                time.sleep(wait)
-            _poll_last[0] = time.time()
-            if POLL_KEY:
-                url = f"https://gen.pollinations.ai/image/{q}?width={w}&height={h}&model=flux&key={POLL_KEY}"
-            else:
-                url = (f"https://image.pollinations.ai/prompt/{q}?width={w}&height={h}"
-                       f"&model=flux&nologo=true&seed={int(time.time()) % 100000}")
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "VoiceStudio/1.0"})
-                with urllib.request.urlopen(req, timeout=120) as r:
-                    data = r.read()
-                if data[:3] == b"\xff\xd8\xff" or data[:4] == b"\x89PNG":
-                    return data
-                last = "not an image"
-            except urllib.error.HTTPError as e:
-                last = f"HTTP {e.code}"
-            except Exception as e:
-                last = str(e)
-        time.sleep(5)
+    for model, text in variants:
+        q = urllib.parse.quote(text, safe="")
+        for attempt in range(2):
+            with _poll_lock:
+                wait = _poll_last[0] + gap - time.time()
+                if wait > 0:
+                    time.sleep(wait)
+                _poll_last[0] = time.time()
+                seed = int(time.time() * 1000) % 1000000
+                if POLL_KEY:
+                    url = f"https://gen.pollinations.ai/image/{q}?width={w}&height={h}&seed={seed}&key={POLL_KEY}"
+                else:
+                    url = (f"https://image.pollinations.ai/prompt/{q}?width={w}&height={h}&nologo=true&seed={seed}"
+                           + (f"&model={model}" if model else ""))
+                try:
+                    return _poll_get(url)
+                except urllib.error.HTTPError as e:
+                    last = f"HTTP {e.code}"
+                    if e.code == 429:
+                        time.sleep(10)
+                        continue
+                    break  # 404 etc: try the next variant
+                except Exception as e:
+                    last = str(e)
     raise RuntimeError("Free picture service failed: " + str(last))
 
 
-def gen_image(prompt, aspect):
-    if IMAGE_PROVIDER == "free" or (IMAGE_PROVIDER == "auto" and time.time() < _gem_dead_until[0]):
-        return free_image(prompt, aspect)
-    try:
+PALETTES = {
+    "2d": [((255, 214, 125), (255, 143, 112), (96, 70, 160)), ((150, 220, 255), (120, 170, 255), (60, 90, 170)),
+           ((255, 190, 200), (250, 130, 150), (120, 70, 140))],
+    "3d": [((255, 224, 170), (255, 150, 90), (70, 50, 110)), ((170, 235, 255), (90, 170, 230), (40, 70, 130)),
+           ((200, 255, 200), (110, 200, 150), (30, 90, 90))],
+    "cinematic": [((255, 190, 110), (150, 70, 60), (20, 18, 40)), ((120, 170, 200), (50, 80, 120), (10, 14, 30)),
+                  ((230, 160, 90), (90, 50, 70), (12, 10, 24))],
+}
+
+
+def placeholder_image(seed_text, style, aspect):
+    """Always-works stand-in picture: a soft illustrated landscape (no text)."""
+    import random
+    from PIL import Image, ImageDraw, ImageFilter
+    W, H = (720, 1280) if aspect == "9:16" else (1280, 720)
+    rnd = random.Random(seed_text)
+    top, mid, dark = rnd.choice(PALETTES.get(style, PALETTES["2d"]))
+    img = Image.new("RGB", (W, H))
+    px = ImageDraw.Draw(img)
+    for y in range(H):
+        t = y / H
+        a, b, k = (top, mid, t / 0.6) if t < 0.6 else (mid, dark, (t - 0.6) / 0.4)
+        px.line([(0, y), (W, y)], fill=tuple(int(a[i] + (b[i] - a[i]) * k) for i in range(3)))
+    glow = Image.new("RGB", (W, H), (0, 0, 0))
+    g = ImageDraw.Draw(glow)
+    cx, cy, r = int(W * rnd.uniform(0.25, 0.75)), int(H * rnd.uniform(0.2, 0.4)), int(min(W, H) * 0.13)
+    g.ellipse([cx - r * 2, cy - r * 2, cx + r * 2, cy + r * 2], fill=(90, 80, 50))
+    glow = glow.filter(ImageFilter.GaussianBlur(r))
+    from PIL import ImageChops
+    img = ImageChops.add(img, glow)
+    d = ImageDraw.Draw(img)
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 244, 214))
+    for _ in range(6):
+        x, y = rnd.randint(0, W), int(H * rnd.uniform(0.08, 0.5))
+        for dx, dy, rr in ((0, 0, 34), (30, 8, 28), (-30, 10, 26)):
+            d.ellipse([x + dx - rr, y + dy - rr // 2, x + dx + rr, y + dy + rr // 2], fill=(255, 255, 255))
+    for i in range(4):
+        base = H * (0.62 + i * 0.1)
+        amp = H * rnd.uniform(0.03, 0.07)
+        ph = rnd.uniform(0, 6.28)
+        shade = tuple(max(0, int(c * (0.9 - i * 0.18))) for c in dark)
+        import math
+        pts = [(x, base + math.sin(x / (W / 3.0) + ph) * amp) for x in range(0, W + 20, 20)]
+        d.polygon(pts + [(W, H), (0, H)], fill=tuple(min(255, s + 40 - i * 8) for s in shade))
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+def gen_image(prompt, aspect, visual=None, style="2d"):
+    LAST["src"] = ""
+    short = visual or prompt
+    if IMAGE_PROVIDER == "gemini":
+        LAST["src"] = "gemini"
         return gemini_image(prompt, aspect)
-    except Exception as e:
-        if IMAGE_PROVIDER == "gemini":
-            raise
-        if any(c in str(e) for c in ("429", "403", "401", "limit", "quota", "billing")):
-            _gem_dead_until[0] = time.time() + 3600
+    if IMAGE_PROVIDER != "free" and time.time() >= _gem_dead_until[0]:
         try:
-            return free_image(prompt, aspect)
-        except Exception as e2:
-            raise RuntimeError(f"{e} || {e2}")
+            data = gemini_image(prompt, aspect)
+            LAST["src"] = "gemini"
+            return data
+        except Exception as e:
+            if any(c in str(e) for c in ("429", "403", "401", "limit", "quota", "billing")):
+                _gem_dead_until[0] = time.time() + 3600
+    try:
+        data = free_image(prompt, aspect, short)
+        LAST["src"] = "free"
+        return data
+    except Exception:
+        LAST["src"] = "placeholder"
+        return placeholder_image(short, style, aspect)
 
 
 def gemini_image(prompt, aspect):
@@ -446,7 +523,9 @@ def run_job(job, spec):
             else:
                 job["message"] = f"Scene {tag}: drawing the picture"
                 step(i, "picture", 0.3)
-                media = gen_image(prompt, spec["aspect"])
+                media = gen_image(prompt, spec["aspect"], sc["visual"] or sc["narration"], style)
+                if LAST["src"] == "placeholder":
+                    job["scenes"][i]["note"] = "Picture service busy: used a simple illustrated background"
                 mpath = os.path.join(d, f"i{i}.png")
             open(mpath, "wb").write(media)
             # 3) subtitles + render
