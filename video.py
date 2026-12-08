@@ -66,11 +66,16 @@ def _req(method, url, body=None, timeout=170, raw=False):
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(url, data=data, method=method, headers={
         "x-goog-api-key": A.GEMINI_KEY, "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(r, timeout=timeout) as resp:
-            b = resp.read()
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"Gemini API {e.code}: {e.read().decode('utf8', 'replace')[:400]}")
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(r, timeout=timeout) as resp:
+                b = resp.read()
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (500, 502, 503, 504) and attempt < 2 and method == "POST":
+                time.sleep(4 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Gemini API {e.code}: {e.read().decode('utf8', 'replace')[:400]}")
     return b if raw else (json.loads(b) if b else {})
 
 

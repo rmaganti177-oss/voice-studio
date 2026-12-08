@@ -100,17 +100,43 @@ def setp(job, p, msg=None):
         raise Cancelled()
 
 
+TEXT_FALLBACKS = [m.strip() for m in os.environ.get(
+    "GEMINI_TEXT_FALLBACKS", "gemini-3.1-flash,gemini-3.1-flash-lite,gemini-2.5-flash").split(",") if m.strip()]
+_good_model = [None]
+BUSY = ("API 503", "API 500", "API 502", "API 504", "API 429", "timed out", "Connection reset", "Remote end closed")
+
+
 def gem_text(parts, json_mode=True, timeout=170):
-    """One Gemini text call. parts = list of API parts. Returns the text."""
+    """One Gemini text call with retries and model fallbacks (Gemini often answers 503 'high demand')."""
     body = {"contents": [{"parts": parts}], "generationConfig": {"temperature": 0.2}}
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
-    d = V._req("POST", f"{V.API}models/{V.TEXT_MODEL}:generateContent", body, timeout=timeout)
-    try:
-        t = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
-    except Exception:
-        raise RuntimeError("Gemini returned no text: " + json.dumps(d)[:300])
-    return re.sub(r"^```(?:json)?|```$", "", t.strip(), flags=re.M).strip()
+    models = [_good_model[0]] if _good_model[0] else []
+    models += [m for m in [V.TEXT_MODEL] + TEXT_FALLBACKS if m not in models]
+    last = None
+    for rnd in range(4):
+        for m in models:
+            try:
+                d = V._req("POST", f"{V.API}models/{m}:generateContent", body, timeout=timeout)
+                t = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
+                if not t.strip():
+                    last = RuntimeError("Gemini returned no text")
+                    continue
+                _good_model[0] = m
+                return re.sub(r"^```(?:json)?|```$", "", t.strip(), flags=re.M).strip()
+            except (KeyError, IndexError, TypeError) as e:
+                last = RuntimeError("Gemini returned an unexpected answer")
+            except Exception as e:
+                s = str(e)
+                last = e
+                if "API 401" in s or "API 403" in s or "limit: 0" in s:
+                    raise
+                if "API 404" in s or "API 400" in s and "model" in s.lower():
+                    continue  # model name not available: try the next one
+                if not any(c in s for c in BUSY):
+                    raise
+        time.sleep(5 * (rnd + 1))
+    raise RuntimeError("Gemini is very busy right now, please try again in a minute. (" + str(last)[:200] + ")")
 
 
 def need_gemini():
