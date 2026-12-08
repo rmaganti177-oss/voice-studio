@@ -103,6 +103,38 @@ def setp(job, p, msg=None):
 TEXT_FALLBACKS = [m.strip() for m in os.environ.get(
     "GEMINI_TEXT_FALLBACKS", "gemini-3.1-flash,gemini-3.1-flash-lite,gemini-2.5-flash").split(",") if m.strip()]
 _good_model = [None]
+_found = {"t": 0, "list": []}
+
+
+def discover_models():
+    """Ask Google which text models this key can use right now (names change often)."""
+    if time.time() - _found["t"] < 1800 and _found["list"]:
+        return _found["list"]
+    try:
+        d = V._req("GET", V.API + "models?pageSize=200", timeout=30)
+        names = []
+        for m in d.get("models", []):
+            n = m.get("name", "").split("/")[-1]
+            if "generateContent" not in m.get("supportedGenerationMethods", []):
+                continue
+            if not n.startswith("gemini-") or any(x in n for x in (
+                    "tts", "image", "live", "audio", "embed", "video", "robotics", "computer", "thinking", "customtools", "deep-research", "nano", "banana", "omni")):
+                continue
+            if "flash" not in n:
+                continue
+            names.append(n)
+
+        def key(n):
+            ver = [int(x) for x in re.findall(r"\d+", n.split("flash")[0])[:2]] or [0]
+            ver += [0] * (2 - len(ver))
+            # newest first; plain flash before flash-lite; stable before preview/exp
+            return (-ver[0], -ver[1], "lite" in n, any(x in n for x in ("preview", "exp")), n)
+        names.sort(key=key)
+        if names:
+            _found.update(t=time.time(), list=names)
+    except Exception:
+        pass
+    return _found["list"]
 BUSY = ("API 503", "API 500", "API 502", "API 504", "API 429", "timed out", "Connection reset", "Remote end closed")
 
 
@@ -112,7 +144,7 @@ def gem_text(parts, json_mode=True, timeout=170):
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
     models = [_good_model[0]] if _good_model[0] else []
-    models += [m for m in [V.TEXT_MODEL] + TEXT_FALLBACKS if m not in models]
+    models += [m for m in discover_models()[:4] + [V.TEXT_MODEL] + TEXT_FALLBACKS if m not in models]
     last = None
     for rnd in range(4):
         for m in models:
@@ -123,6 +155,7 @@ def gem_text(parts, json_mode=True, timeout=170):
                     last = RuntimeError("Gemini returned no text")
                     continue
                 _good_model[0] = m
+                V.TEXT_MODEL = m
                 return re.sub(r"^```(?:json)?|```$", "", t.strip(), flags=re.M).strip()
             except (KeyError, IndexError, TypeError) as e:
                 last = RuntimeError("Gemini returned an unexpected answer")

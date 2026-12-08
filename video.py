@@ -125,19 +125,8 @@ def llm_split(script, style, bible):
         f"Visual style: {STYLES[style]}. Characters and look to keep consistent: {bible or 'none given'}.\n\n"
         f"SCRIPT:\n{script}"
     )
-    text = None
-    try:
-        d = _req("POST", f"{API}models/{TEXT_MODEL}:generateContent", {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json"}})
-        text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
-    except Exception as e:
-        if _fatal(e):
-            raise
-        d = _req("POST", API + "interactions", {"model": TEXT_MODEL, "input": prompt})
-        out = []
-        _walk(d, lambda x: out.append(x["text"]) if x.get("type") == "text" and isinstance(x.get("text"), str) else None)
-        text = out[-1] if out else None
+    import tools as T
+    text = T.gem_text([{"text": prompt}], json_mode=True)
     if not text:
         raise RuntimeError("No text returned")
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
