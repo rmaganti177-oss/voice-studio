@@ -716,7 +716,6 @@ def run_sfx(job, p, src):
     write_wav(wav, mix * 0.9)
     to_mp3(wav, os.path.join(job["dir"], "sfx.mp3"))
     add_out(job, "sfx.mp3", "Sound effect (.mp3)", "audio/mpeg")
-    add_out(job, "sfx.wav", "Sound effect (.wav)", "audio/wav")
     job["message"] = "Made: " + " + ".join(names)
     job["progress"] = 1
 
@@ -835,7 +834,6 @@ def run_music(job, p, src):
     write_wav(wav, mix * 0.85)
     to_mp3(wav, os.path.join(job["dir"], "music.mp3"))
     add_out(job, "music.mp3", f"{mood.title()} music (.mp3)", "audio/mpeg")
-    add_out(job, "music.wav", "Music (.wav)", "audio/wav")
     setp(job, 1, f"Done: {mood}, {bpm} BPM")
 
 
@@ -854,18 +852,54 @@ def cleanup():
         JOBS.pop(k, None)
 
 
+ACTIVE = ("queued", "running")
+
+
+def stop_job(j):
+    """Mark a job cancelled right away so a new one can start; its thread stops at the next checkpoint."""
+    if j.get("status") in ACTIVE:
+        j["cancel"] = True
+        j["status"] = "cancelled"
+        j["message"] = "Cancelled"
+
+
+def stop_all():
+    for j in list(JOBS.values()):
+        stop_job(j)
+    for j in list(V.JOBS.values()):
+        stop_job(j)
+
+
+def watchdog():
+    # cancel jobs whose page stopped polling (site closed / tab gone)
+    while True:
+        time.sleep(5)
+        now = time.time()
+        for j in list(JOBS.values()) + list(V.JOBS.values()):
+            if j.get("status") in ACTIVE and now - j.get("seen", j.get("created", now)) > 150:
+                stop_job(j)
+
+
 def worker(job, fn, p, src):
+    if job.get("cancel"):
+        return
     job["status"] = "running"
     try:
         fn(job, p, src)
+        if job.get("cancel"):
+            raise Cancelled()
         job["status"] = "done"
         job["progress"] = 1
     except Cancelled:
         job["status"] = "cancelled"
         job["message"] = "Cancelled"
     except Exception as e:
-        job["status"] = "error"
-        job["error"] = str(e)[:700]
+        if job.get("cancel"):
+            job["status"] = "cancelled"
+            job["message"] = "Cancelled"
+        else:
+            job["status"] = "error"
+            job["error"] = str(e)[:700]
     finally:
         if src and os.path.exists(src):
             try:
@@ -906,22 +940,22 @@ def init(app, main):
         up = request.files.get("file")
         if needs_file and (not up or not up.filename):
             return jsonify({"error": "Please choose a file first."}), 400
+        if up and up.filename:
+            nm = up.filename.lower()
+            if not nm.endswith(".mp3") or (up.mimetype or "") not in ("audio/mpeg", "audio/mp3", "audio/x-mpeg", "application/octet-stream", ""):
+                return jsonify({"error": "Only MP3 files are accepted. Please choose an .mp3 file."}), 400
         with LOCK:
             cleanup()
-            busy = any(j["status"] in ("queued", "running") for j in JOBS.values()) or \
-                any(j["status"] in ("queued", "running") for j in V.JOBS.values())
-            if busy:
-                return jsonify({"error": "Another job is still running. Wait for it to finish or cancel it."}), 429
+            stop_all()
             jid = uuid.uuid4().hex[:12]
             d = os.path.join(WORK, jid)
             os.makedirs(d, exist_ok=True)
             job = {"id": jid, "kind": kind, "status": "queued", "progress": 0.0, "message": "Starting…",
-                   "error": None, "created": time.time(), "dir": d, "outputs": [], "text": ""}
+                   "error": None, "created": time.time(), "seen": time.time(), "dir": d, "outputs": [], "text": ""}
             JOBS[jid] = job
         src = None
         if up and up.filename:
-            ext = os.path.splitext(up.filename)[1].lower()[:8] or ".bin"
-            src = os.path.join(d, "input" + re.sub(r"[^.a-z0-9]", "", ext))
+            src = os.path.join(d, "input.mp3")
             up.save(src)
         threading.Thread(target=worker, args=(job, fn, p, src), daemon=True).start()
         return jsonify({"id": jid})
@@ -931,6 +965,7 @@ def init(app, main):
         j = JOBS.get(jid)
         if not j:
             return jsonify({"error": "Not found"}), 404
+        j["seen"] = time.time()
         return jsonify(pub(j))
 
     @app.get("/api/tools/job/<jid>/file/<int:i>")
@@ -946,5 +981,12 @@ def init(app, main):
     def t_cancel(jid):
         j = JOBS.get(jid)
         if j:
-            j["cancel"] = True
+            stop_job(j)
         return jsonify({"ok": True})
+
+    @app.post("/api/tools/cancel-all")
+    def t_cancel_all():
+        stop_all()
+        return jsonify({"ok": True})
+
+    threading.Thread(target=watchdog, daemon=True).start()

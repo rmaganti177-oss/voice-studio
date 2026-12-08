@@ -451,10 +451,18 @@ const TOOLS={
  sfx:{t:'Sound Effects',d:'Basic synthesised sound effects. Type what you need, for example "rain and wind".',go:'Make sound',f:[{k:'prompt',type:'txt',label:'Sound',ph:'rain, thunder, footsteps, bell, applause…'},{k:'duration',type:'num',label:'Length in seconds (blank = automatic)',ph:'auto'}],chips:['rain','wind','ocean waves','thunder','explosion','fire crackle','whoosh','laser','bell','notification','heartbeat','clock tick','door knock','footsteps','applause','siren','magic sparkle','engine hum']},
  music:{t:'Music',d:'Simple background music made on the server: calm, happy, sad, epic, lo-fi, tense or devotional. Good for backgrounds, not full songs.',go:'Make music',f:[{k:'mood',type:'sel',label:'Mood',opts:[['calm','Calm'],['happy','Happy'],['sad','Sad'],['epic','Epic'],['lofi','Lo-fi'],['tense','Tense'],['devotional','Devotional']]},{k:'duration',type:'num',label:'Length in seconds (10 to 180)',ph:'45'},{k:'bpm',type:'num',label:'Speed in BPM (blank = automatic)',ph:'auto'}]}
 };
-let tKind=null,tTimer=null,tBusy=false,tCfg=null;
+let tKind=null,tTimer=null,tBusy=false,tCfg=null,tJobId=null;
+function tStopCurrent(){
+  clearInterval(tTimer);
+  if(tJobId){try{fetch('/api/tools/job/'+tJobId,{method:'DELETE',keepalive:true})}catch(e){}tJobId=null}
+  tBusy=false;const b=$('#tGo');if(b&&tKind){b.disabled=false;b.textContent=TOOLS[tKind].go}
+  const j=$('#tJob');if(j)j.innerHTML='';
+}
+window.addEventListener('pagehide',()=>{try{navigator.sendBeacon('/api/tools/cancel-all')}catch(e){}try{sessionStorage.removeItem('vs_job')}catch(e){}});
 function openTool(k){
   const T=TOOLS[k];if(!T)return;
   if(tKind===k&&$('#tForm').children.length){tVoiceShow();return}
+  if(tKind&&tKind!==k)tStopCurrent();
   tKind=k;
   $('#tTitle').textContent=T.t;$('#tDesc').textContent=T.d;
   const f=$('#tForm');f.innerHTML='';
@@ -465,9 +473,14 @@ function openTool(k){
     if(x.type==='ta')el=`<textarea class="ta" rows="${x.rows||6}" data-k="${x.k}" placeholder="${esc(x.ph||'')}"></textarea>`;
     else if(x.type==='txt')el=`<input type="text" data-k="${x.k}" placeholder="${esc(x.ph||'')}">`;
     else if(x.type==='num')el=`<input type="text" inputmode="numeric" data-k="${x.k}" placeholder="${esc(x.ph||'')}">`;
-    else if(x.type==='file')el=`<input type="file" data-k="${x.k}" accept="audio/*,video/*">`;
+    else if(x.type==='file')el=`<input type="file" data-k="${x.k}" accept=".mp3,audio/mpeg"><div class="mut" style="font-size:12px;margin-top:4px">MP3 files only</div>`;
     else el=`<select data-k="${x.k}">${x.opts.map(o=>Array.isArray(o)?`<option value="${o[0]}">${esc(o[1])}</option>`:`<option value="${esc(o)}">${o==='auto'?'Detect automatically':o==='none'?'No translation':esc(o)}</option>`).join('')}</select>`;
     w.insertAdjacentHTML('beforeend',el);f.appendChild(w);
+    if(x.type==='file'){const fi=w.querySelector('input[type=file]');fi.addEventListener('change',()=>{
+      const f0=fi.files[0];
+      if(f0&&!/\.mp3$/i.test(f0.name)){fi.value='';toast('Only MP3 files are accepted',1)}
+      tStopCurrent();
+    })}
   });
   if(T.chips){const r=document.createElement('div');r.className='row';r.style.marginTop='10px';T.chips.forEach(c=>{const b=document.createElement('button');b.className='chip';b.textContent=c;b.onclick=()=>{f.querySelector('[data-k=prompt]').value=c};r.appendChild(b)});f.appendChild(r)}
   if(T.voice){const r=document.createElement('div');r.innerHTML=`<div class="lab">Voice</div><div class="row"><b id="tVoice">—</b><button class="btn ghost sm" id="tVoiceBtn">Change voice</button></div>`;f.appendChild(r);r.querySelector('#tVoiceBtn').onclick=()=>show('lib')}
@@ -481,7 +494,7 @@ function tVoiceShow(){const e=$('#tVoice');if(e)e.textContent=cur?`${cur.name} (
 async function startTool(){
   if(tBusy)return;const T=TOOLS[tKind];const fd=new FormData();const params={};
   for(const el of $$('#tForm [data-k]')){
-    if(el.type==='file'){if(!el.files[0]){toast('Choose a file first',1);return}if(el.files[0].size>100*1024*1024){toast('File is too big (limit 100 MB)',1);return}fd.append('file',el.files[0])}
+    if(el.type==='file'){if(!el.files[0]){toast('Choose an MP3 file first',1);return}if(!/\.mp3$/i.test(el.files[0].name)){toast('Only MP3 files are accepted',1);return}if(el.files[0].size>100*1024*1024){toast('File is too big (limit 100 MB)',1);return}fd.append('file',el.files[0])}
     else if(el.type==='checkbox')params[el.dataset.k]=el.checked;
     else params[el.dataset.k]=el.value;
   }
@@ -489,7 +502,7 @@ async function startTool(){
   if(tKind==='audiobook'&&!params.text.trim()){toast('Paste some text first',1);return}
   fd.append('params',JSON.stringify(params));
   tBusy=true;const b=$('#tGo');b.disabled=true;b.innerHTML='<span class="spin"></span>Starting…';
-  try{const r=await fetch('/api/tools/'+tKind,{method:'POST',body:fd});const d=await r.json();if(!r.ok)throw new Error(d.error||'Failed');pollTool(d.id)}
+  try{const r=await fetch('/api/tools/'+tKind,{method:'POST',body:fd});const d=await r.json();if(!r.ok)throw new Error(d.error||'Failed');tJobId=d.id;pollTool(d.id)}
   catch(e){toast(e.message,1);tBusy=false;b.disabled=false;b.textContent=T.go}
 }
 function renderTool(j){
@@ -511,9 +524,9 @@ function renderTool(j){
 function pollTool(id){
   clearInterval(tTimer);
   const tick=async()=>{
-    let j;try{const r=await fetch('/api/tools/job/'+id);if(r.status===404){clearInterval(tTimer);tBusy=false;const b=$('#tGo');if(b){b.disabled=false;b.textContent=TOOLS[tKind].go}return}j=await r.json()}catch(e){return}
+    let j;try{const r=await fetch('/api/tools/job/'+id);if(r.status===404){clearInterval(tTimer);tJobId=null;tBusy=false;const b=$('#tGo');if(b){b.disabled=false;b.textContent=TOOLS[tKind].go}return}j=await r.json()}catch(e){return}
     renderTool(j);
-    if(['done','error','cancelled'].includes(j.status)){clearInterval(tTimer);tBusy=false;const b=$('#tGo');if(b){b.disabled=false;b.textContent=TOOLS[tKind].go}}
+    if(['done','error','cancelled'].includes(j.status)){clearInterval(tTimer);tJobId=null;tBusy=false;const b=$('#tGo');if(b){b.disabled=false;b.textContent=TOOLS[tKind].go}}
   };
   tTimer=setInterval(tick,1500);tick();
 }

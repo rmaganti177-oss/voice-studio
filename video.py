@@ -570,11 +570,16 @@ def run_job(job, spec):
         if lines:
             open(os.path.join(d, "subs.srt"), "w", encoding="utf8").write("\n".join(lines))
             job["has_srt"] = True
+        if job.get("cancel"):
+            raise Cancelled()
         job.update(status="done", progress=1.0, duration=round(t, 1), message="Your video is ready")
     except Cancelled:
         job.update(status="cancelled", message="Cancelled")
     except Exception as e:
-        job.update(status="error", error=str(e), message="Something went wrong")
+        if job.get("cancel"):
+            job.update(status="cancelled", message="Cancelled")
+        else:
+            job.update(status="error", error=str(e), message="Something went wrong")
 
 
 def cleanup():
@@ -664,11 +669,11 @@ def init(app, main):
         }
         with LOCK:
             cleanup()
-            if any(j["status"] in ("queued", "running") for j in JOBS.values()):
-                return jsonify({"error": "Another video is still rendering. Wait for it to finish or cancel it."}), 429
+            import tools as T
+            T.stop_all()
             jid = uuid.uuid4().hex[:12]
             job = {"id": jid, "status": "queued", "progress": 0, "message": "Starting…", "error": None,
-                   "scenes": [{"state": "pending", "note": ""} for _ in scenes], "created": time.time(),
+                   "scenes": [{"state": "pending", "note": ""} for _ in scenes], "created": time.time(), "seen": time.time(),
                    "dir": os.path.join(WORK, jid), "has_srt": False, "duration": None, "engine": spec["engine"]}
             os.makedirs(job["dir"], exist_ok=True)
             JOBS[jid] = job
@@ -681,6 +686,8 @@ def init(app, main):
     @app.get("/api/video/<jid>")
     def v_status(jid):
         j = get_job(jid)
+        if j:
+            j["seen"] = time.time()
         return (jsonify(public(j)) if j else (jsonify({"error": "Unknown video job."}), 404))
 
     @app.get("/api/video/<jid>/file")
@@ -705,5 +712,6 @@ def init(app, main):
         j = get_job(jid)
         if not j:
             return jsonify({"error": "Unknown video job."}), 404
-        j["cancel"] = True
+        import tools as T
+        T.stop_job(j)
         return jsonify({"ok": True})
