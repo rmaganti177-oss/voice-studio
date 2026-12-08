@@ -203,7 +203,7 @@ def make_srt(segs, key="text"):
 
 
 # ---------------------------------------------------------------- speech to text
-def transcribe(job, src, lo=0.0, hi=0.5, lang="auto"):
+def transcribe(job, src, lo=0.0, hi=0.5, lang="auto", song=False):
     """Audio/video file -> [{start,end,text}] via Gemini."""
     need_gemini()
     d = job["dir"]
@@ -227,6 +227,13 @@ def transcribe(job, src, lo=0.0, hi=0.5, lang="auto"):
             " Return ONLY a JSON array of segments, each {\"start\": seconds, \"end\": seconds, \"text\": \"...\"}. "
             "Each segment is one sentence or phrase of at most about 12 seconds. Times are seconds from the "
             "start of this audio (numbers). Skip music and silence. If there is no speech return [].")
+        if song:
+            prompt = (
+                "This is a SONG with music. Listen to the sung words and write the lyrics exactly as sung, in the original "
+                "language and its own script (for example Telugu in Telugu script). Do not translate. Do not describe the music." + langtxt +
+                " Return ONLY a JSON array, one item per sung line of the song: {\"start\": seconds, \"end\": seconds, \"text\": \"...\"}. "
+                "start = when the line begins being sung, end = when it ends (numbers, seconds from the start of this audio). "
+                "Keep repeated lines and chorus repeats as separate items. If nothing is sung return [].")
         raw = None
         for attempt in range(2):
             try:
@@ -870,11 +877,100 @@ def run_music(job, p, src):
     setp(job, 1, f"Done: {mood}, {bpm} BPM")
 
 
+# ---------------------------------------------------------------- song converter
+def translate_song(job, segs, target, lo, hi):
+    need_gemini()
+    out = []
+    step = 24
+    for i in range(0, len(segs), step):
+        part = segs[i:i + step]
+        setp(job, lo + (hi - lo) * i / max(1, len(segs)), f"Writing {target} lyrics")
+        prompt = (f"These are lines of a song (a children's rhyme, possibly). Rewrite each line as {target} song lyrics in the "
+                  f"{target} script: keep the meaning and the mood, keep each line SHORT with about the same number of syllables "
+                  "and the same rhythm as the original so it fits the same tune, and use simple, rhyming, singable words. "
+                  f"Return ONLY a JSON array of exactly {len(part)} strings in the same order.\n" +
+                  json.dumps([x["text"] for x in part], ensure_ascii=False))
+        res = None
+        for attempt in range(2):
+            try:
+                res = json.loads(gem_text([{"text": prompt}]))
+                if isinstance(res, list) and len(res) == len(part):
+                    break
+                res = None
+            except Exception as e:
+                if V._fatal(e):
+                    raise
+            time.sleep(2)
+        if not res:
+            raise RuntimeError("Could not write the new lyrics. Please try again.")
+        out += [str(x) for x in res]
+    return out
+
+
+def make_instrumental(job, src, out_wav):
+    """Remove the centred voice (stereo phase trick) and keep the bass; returns a note."""
+    d = job["dir"]
+    run_ff(["-i", src, "-filter_complex",
+            "[0:a]aformat=channel_layouts=stereo,asplit[a][b];"
+            "[a]pan=stereo|c0=c0-c1|c1=c1-c0,highpass=f=120[side];"
+            "[b]pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1,lowpass=f=120[bass];"
+            "[side][bass]amix=inputs=2:normalize=0[o]",
+            "-map", "[o]", "-ar", "44100", out_wav])
+    full = decode_f32(src, sr=16000)
+    inst = decode_f32(out_wav, sr=16000, af="pan=mono|c0=c0")
+    rf = float(np.sqrt(np.mean(full ** 2))) + 1e-9
+    ri = float(np.sqrt(np.mean(inst ** 2)))
+    if ri < 0.12 * rf:  # mono / nothing left: keep the original, quietly
+        run_ff(["-i", src, "-af", "volume=0.35", "-ar", "44100", "-ac", "2", out_wav])
+        return "The song is mono, so the old voice could not be removed and stays faintly in the background."
+    run_ff(["-i", out_wav, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "44100", out_wav + ".n.wav"])
+    os.replace(out_wav + ".n.wav", out_wav)
+    return ""
+
+
+def run_song(job, p, src):
+    voice = p.get("voice") or {}
+    if not voice.get("provider"):
+        raise RuntimeError("Pick a voice first (a Hindi voice).")
+    target = p.get("target", "Hindi")
+    d = job["dir"]
+    total, _ = probe(src)
+    if total > 12 * 60:
+        raise RuntimeError("Please use a song shorter than 12 minutes.")
+    setp(job, 0.02, "Removing the original voice")
+    inst = os.path.join(d, "inst.wav")
+    note = make_instrumental(job, src, inst)
+    segs = transcribe(job, src, 0.1, 0.3, p.get("source_language", "auto"), song=True)
+    if not segs:
+        raise RuntimeError("No sung words were found in that song.")
+    texts = translate_song(job, segs, target, 0.3, 0.45)
+    for s, t in zip(segs, texts):
+        s["tr"] = t
+    lyr = "\n".join(f"{srt_t(s['start'])[3:8]}  {s['text']}  →  {s['tr']}" for s in segs)
+    open(os.path.join(d, "lyrics.txt"), "w", encoding="utf8").write(lyr)
+    add_out(job, "lyrics.txt", f"Lyrics, original and {target} (.txt)", "text/plain")
+    job["text"] = "\n".join(texts)
+    track = place_segments(job, segs, texts, voice, total or segs[-1]["end"], 0.45, 0.9)
+    wav = os.path.join(d, "voc.wav")
+    write_wav(wav, track)
+    setp(job, 0.93, "Mixing with the music")
+    vol = float(p.get("music_volume", 0.8) or 0.8)
+    mix = os.path.join(d, "mix.wav")
+    run_ff(["-i", inst, "-i", wav, "-filter_complex",
+            f"[0:a]volume={vol}[m];[1:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=1.0[v];"
+            "[m][v]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[o]", "-map", "[o]", mix])
+    to_mp3(mix, os.path.join(d, "song.mp3"))
+    add_out(job, "song.mp3", f"{target} song (.mp3)", "audio/mpeg")
+    to_mp3(inst, os.path.join(d, "karaoke.mp3"))
+    add_out(job, "karaoke.mp3", "Music only, no voice (.mp3)", "audio/mpeg")
+    setp(job, 1, "Done. " + note if note else "Done")
+
+
 # ---------------------------------------------------------------- job plumbing
 KINDS = {
     "audiobook": (run_audiobook, False), "stt": (run_stt, True), "dub": (run_dub, True),
     "isolate": (run_isolate, True), "sfx": (run_sfx, False), "music": (run_music, False),
-    "voicechange": (run_changer, True),
+    "voicechange": (run_changer, True), "song": (run_song, True),
 }
 
 
