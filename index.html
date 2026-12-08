@@ -78,6 +78,13 @@ input[type=text]:focus,select:focus{border-color:#999}
   <button class="nav on" data-v="tts"><svg viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/></svg><span>Text to Speech</span></button>
   <button class="nav" data-v="lib"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/></svg><span>Voice Library</span></button>
   <button class="nav" data-v="video"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3"/></svg><span>Video</span></button>
+    <button class="nav" data-v="tool:audiobook"><svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/></svg><span>Audiobooks</span></button>
+  <button class="nav" data-v="tool:stt"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 9h10M7 13h6"/></svg><span>Speech to Text</span></button>
+  <button class="nav" data-v="tool:dub"><svg viewBox="0 0 24 24"><path d="M4 8v8M8 5v14M12 9v6M16 6v12M20 10v4"/></svg><span>Dubbing</span></button>
+  <button class="nav" data-v="tool:isolate"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M4 8V5h3M20 8V5h-3M4 16v3h3M20 16v3h-3"/></svg><span>Voice Isolator</span></button>
+  <button class="nav" data-v="tool:voicechange"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3 2-5 6-5M15 12l3-3 3 3M18 9v8"/></svg><span>Voice Changer</span></button>
+  <button class="nav" data-v="tool:sfx"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg><span>Sound Effects</span></button>
+  <button class="nav" data-v="tool:music"><svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/></svg><span>Music</span></button>
   <button class="nav" data-v="clone"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>My Voice</span></button>
   <button class="nav" data-v="hist"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg><span>History</span></button>
   <div class="grow"></div>
@@ -163,6 +170,14 @@ input[type=text]:focus,select:focus{border-color:#999}
   <div class="row" style="max-width:820px;margin-bottom:8px"><button class="btn ghost" id="vAdd">+ Add scene</button><span class="sp"></span><button class="btn" id="vGo">Make video</button></div>
   <div id="vJob" style="max-width:820px;margin-top:18px"></div>
 </div></section>
+<!-- TOOLS -->
+<section class="view" id="v-tool"><div class="col">
+  <h1 id="tTitle"></h1>
+  <div class="mut" id="tDesc" style="margin:-8px 0 16px;max-width:680px"></div>
+  <div class="res" id="tWarn" style="display:none;margin:0 0 14px;max-width:820px"><div class="meta"><b>This tool needs the Gemini key.</b><div class="mut" style="font-size:13px;white-space:normal">Add GEMINI_API_KEY in your server settings.</div></div></div>
+  <div class="card step" id="tForm" style="max-width:820px"></div>
+  <div id="tJob" style="max-width:820px;margin-top:18px"></div>
+</div></section>
 <!-- MY VOICE -->
 <section class="view" id="v-clone"><div class="col">
   <h1>My Voice</h1>
@@ -204,7 +219,7 @@ const sample=v=>v.locale==='multi'?(SAMPLES[$('#lang').value||'te']||SAMPLES.te)
 const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(m,err){const t=$('#toast');t.textContent=m;t.className=err?'err':'';t.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>t.style.display='none',err?6000:2200)}
 /* nav */
-function show(v){if(v==='video')setTimeout(()=>{try{vVoiceShow()}catch(e){}},0);$$('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));$$('.nav').forEach(e=>e.classList.toggle('on',e.dataset.v===v));if(v==='hist')renderHist()}
+function show(v){const vv=v.startsWith('tool:')?'tool':v;if(v.startsWith('tool:'))openTool(v.slice(5));if(v==='video')setTimeout(()=>{try{vVoiceShow()}catch(e){}},0);$$('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+vv));$$('.nav').forEach(e=>e.classList.toggle('on',e.dataset.v===v));if(v==='hist')renderHist()}
 $$('.nav').forEach(b=>b.onclick=()=>show(b.dataset.v));$('#cur').onclick=()=>show('lib');
 /* history db */
 const DB=new Promise((res,rej)=>{try{const r=indexedDB.open('voicestudio',1);r.onupgradeneeded=()=>r.result.createObjectStore('h',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
@@ -425,6 +440,83 @@ $('#vGo').onclick=async()=>{
   }catch(e){toast(e.message,1);vBusy=false;$('#vGo').disabled=false;$('#vGo').textContent='Make video'}
 };
 renderVScenes();
+/* tools */
+const LANGS=['Telugu','English','Hindi','Tamil','Kannada','Malayalam','Bengali','Marathi','Gujarati','Urdu','Japanese','French','German','Spanish'];
+const TOOLS={
+ audiobook:{t:'Audiobooks',d:'Turn a long chapter or story into one audio file, read by your chosen voice. Up to 80,000 characters.',voice:1,go:'Create audiobook',f:[{k:'text',type:'ta',label:'Text',rows:12,ph:'Paste your chapter, story or script here…'}]},
+ stt:{t:'Speech to Text',d:'Upload an audio or video file and get the transcript and subtitles (.srt). Works for Telugu and other languages.',gem:1,go:'Transcribe',f:[{k:'file',type:'file',label:'Audio or video file'},{k:'language',type:'sel',label:'Spoken language',opts:['auto',...LANGS]},{k:'translate_to',type:'sel',label:'Also translate to',opts:['none','English','Telugu','Hindi']}]},
+ dub:{t:'Dubbing',d:'Upload a video or audio, and I transcribe it, translate it, and speak it again in your chosen voice, timed to the original.',gem:1,voice:1,go:'Dub it',f:[{k:'file',type:'file',label:'Video or audio file'},{k:'source_language',type:'sel',label:'Spoken language',opts:['auto',...LANGS]},{k:'target',type:'sel',label:'Dub into',opts:LANGS},{k:'keep_original',type:'chk',label:'Keep the original audio quietly in the background'}]},
+ isolate:{t:'Voice Isolator',d:'Remove background noise from a recording. Uses a small AI noise-removal model; it is not full music separation.',go:'Clean audio',f:[{k:'file',type:'file',label:'Audio or video file'},{k:'mode',type:'sel',label:'Mode',opts:[['clean','Clean noise (best for speech)'],['voice','Voice focus (also reduces music a little)']]}]},
+ voicechange:{t:'Voice Changer',d:'Change how a recording sounds, or re-speak it in one of your Voice Studio voices.',gem:0,voice:1,go:'Change voice',f:[{k:'file',type:'file',label:'Audio or video file'},{k:'effect',type:'sel',label:'Effect',opts:[['deep','Deep voice'],['high','Higher voice'],['child','Child'],['monster','Monster'],['robot','Robot'],['telephone','Telephone'],['radio','Old radio'],['cave','Cave echo'],['revoice','Re-voice with the selected voice (needs Gemini key)']]}]},
+ sfx:{t:'Sound Effects',d:'Basic synthesised sound effects. Type what you need, for example "rain and wind".',go:'Make sound',f:[{k:'prompt',type:'txt',label:'Sound',ph:'rain, thunder, footsteps, bell, applause…'},{k:'duration',type:'num',label:'Length in seconds (blank = automatic)',ph:'auto'}],chips:['rain','wind','ocean waves','thunder','explosion','fire crackle','whoosh','laser','bell','notification','heartbeat','clock tick','door knock','footsteps','applause','siren','magic sparkle','engine hum']},
+ music:{t:'Music',d:'Simple background music made on the server: calm, happy, sad, epic, lo-fi, tense or devotional. Good for backgrounds, not full songs.',go:'Make music',f:[{k:'mood',type:'sel',label:'Mood',opts:[['calm','Calm'],['happy','Happy'],['sad','Sad'],['epic','Epic'],['lofi','Lo-fi'],['tense','Tense'],['devotional','Devotional']]},{k:'duration',type:'num',label:'Length in seconds (10 to 180)',ph:'45'},{k:'bpm',type:'num',label:'Speed in BPM (blank = automatic)',ph:'auto'}]}
+};
+let tKind=null,tTimer=null,tBusy=false,tCfg=null;
+function openTool(k){
+  const T=TOOLS[k];if(!T)return;
+  if(tKind===k&&$('#tForm').children.length){tVoiceShow();return}
+  tKind=k;
+  $('#tTitle').textContent=T.t;$('#tDesc').textContent=T.d;
+  const f=$('#tForm');f.innerHTML='';
+  T.f.forEach(x=>{
+    const w=document.createElement('div');let el;
+    if(x.type==='chk'){w.innerHTML=`<label class="row" style="margin-top:16px"><input type="checkbox" data-k="${x.k}"> ${esc(x.label)}</label>`;f.appendChild(w);return}
+    w.innerHTML=`<div class="lab" ${f.children.length?'':'style="margin-top:0"'}>${esc(x.label)}</div>`;
+    if(x.type==='ta')el=`<textarea class="ta" rows="${x.rows||6}" data-k="${x.k}" placeholder="${esc(x.ph||'')}"></textarea>`;
+    else if(x.type==='txt')el=`<input type="text" data-k="${x.k}" placeholder="${esc(x.ph||'')}">`;
+    else if(x.type==='num')el=`<input type="text" inputmode="numeric" data-k="${x.k}" placeholder="${esc(x.ph||'')}">`;
+    else if(x.type==='file')el=`<input type="file" data-k="${x.k}" accept="audio/*,video/*">`;
+    else el=`<select data-k="${x.k}">${x.opts.map(o=>Array.isArray(o)?`<option value="${o[0]}">${esc(o[1])}</option>`:`<option value="${esc(o)}">${o==='auto'?'Detect automatically':o==='none'?'No translation':esc(o)}</option>`).join('')}</select>`;
+    w.insertAdjacentHTML('beforeend',el);f.appendChild(w);
+  });
+  if(T.chips){const r=document.createElement('div');r.className='row';r.style.marginTop='10px';T.chips.forEach(c=>{const b=document.createElement('button');b.className='chip';b.textContent=c;b.onclick=()=>{f.querySelector('[data-k=prompt]').value=c};r.appendChild(b)});f.appendChild(r)}
+  if(T.voice){const r=document.createElement('div');r.innerHTML=`<div class="lab">Voice</div><div class="row"><b id="tVoice">—</b><button class="btn ghost sm" id="tVoiceBtn">Change voice</button></div>`;f.appendChild(r);r.querySelector('#tVoiceBtn').onclick=()=>show('lib')}
+  const g=document.createElement('div');g.className='row';g.style.marginTop='20px';g.innerHTML=`<button class="btn" id="tGo">${esc(T.go)}</button>`;f.appendChild(g);
+  g.querySelector('#tGo').onclick=startTool;
+  tVoiceShow();
+  if(!tBusy)$('#tJob').innerHTML='';
+  $('#tWarn').style.display=(T.gem&&tCfg&&!tCfg.gemini)?'':'none';
+}
+function tVoiceShow(){const e=$('#tVoice');if(e)e.textContent=cur?`${cur.name} (${pn(cur)})`:'—'}
+async function startTool(){
+  if(tBusy)return;const T=TOOLS[tKind];const fd=new FormData();const params={};
+  for(const el of $$('#tForm [data-k]')){
+    if(el.type==='file'){if(!el.files[0]){toast('Choose a file first',1);return}if(el.files[0].size>100*1024*1024){toast('File is too big (limit 100 MB)',1);return}fd.append('file',el.files[0])}
+    else if(el.type==='checkbox')params[el.dataset.k]=el.checked;
+    else params[el.dataset.k]=el.value;
+  }
+  if(T.voice){if(!cur){toast('Pick a voice first',1);return}params.voice=voiceSpec(cur)}
+  if(tKind==='audiobook'&&!params.text.trim()){toast('Paste some text first',1);return}
+  fd.append('params',JSON.stringify(params));
+  tBusy=true;const b=$('#tGo');b.disabled=true;b.innerHTML='<span class="spin"></span>Starting…';
+  try{const r=await fetch('/api/tools/'+tKind,{method:'POST',body:fd});const d=await r.json();if(!r.ok)throw new Error(d.error||'Failed');pollTool(d.id)}
+  catch(e){toast(e.message,1);tBusy=false;b.disabled=false;b.textContent=T.go}
+}
+function renderTool(j){
+  const box=$('#tJob');const T=TOOLS[j.kind]||{};
+  const aud=j.outputs.find(o=>o.mime.startsWith('audio/')),vid=j.outputs.find(o=>o.mime.startsWith('video/'));
+  let h=`<div class="card step"><b>${j.status==='done'?'Finished':j.status==='error'?'Failed':j.status==='cancelled'?'Cancelled':'Working…'}</b><div class="mut" style="margin:6px 0 8px">${esc(j.message||'')}</div>`;
+  if(j.status==='running'||j.status==='queued')h+=`<div class="bar"><div style="width:${Math.round(j.progress*100)}%"></div></div><button class="btn ghost sm" id="tCancel" style="margin-top:12px">Cancel</button>`;
+  if(j.status==='error')h+=`<div style="color:#b42318;font-size:13px;word-break:break-word;margin-top:8px">${esc(j.error||'')}</div>`;
+  if(j.status==='done'){
+    if(vid)h+=`<video controls playsinline src="${vid.url}" style="width:100%;max-width:560px;border-radius:12px;margin:8px 0;background:#000"></video>`;
+    if(aud)h+=`<audio controls src="${aud.url}" style="width:100%;margin:8px 0"></audio>`;
+    if(j.text)h+=`<textarea class="ta" id="tText" rows="8" readonly style="margin-top:8px"></textarea><div class="row" style="margin-top:8px"><button class="btn ghost sm" id="tCopy">Copy text</button></div>`;
+    h+=`<div class="row" style="margin-top:12px">${j.outputs.map(o=>`<a class="btn ghost" style="text-decoration:none" href="${o.url}?download=1">${esc(o.label)}</a>`).join('')}</div><div class="mut" style="font-size:12px;margin-top:10px">Files are kept for a few hours, so download now.</div>`;
+  }
+  box.innerHTML=h+'</div>';
+  const tx=$('#tText');if(tx){tx.value=j.text;$('#tCopy').onclick=()=>{navigator.clipboard.writeText(j.text);toast('Copied')}}
+  const c=$('#tCancel');if(c)c.onclick=async()=>{await fetch('/api/tools/job/'+j.id,{method:'DELETE'});toast('Cancelling after this step…')};
+}
+function pollTool(id){
+  clearInterval(tTimer);
+  const tick=async()=>{
+    let j;try{const r=await fetch('/api/tools/job/'+id);if(r.status===404){clearInterval(tTimer);tBusy=false;const b=$('#tGo');if(b){b.disabled=false;b.textContent=TOOLS[tKind].go}return}j=await r.json()}catch(e){return}
+    renderTool(j);
+    if(['done','error','cancelled'].includes(j.status)){clearInterval(tTimer);tBusy=false;const b=$('#tGo');if(b){b.disabled=false;b.textContent=TOOLS[tKind].go}}
+  };
+  tTimer=setInterval(tick,1500);tick();
+}
 /* init */
 (async()=>{
   try{
@@ -437,7 +529,8 @@ renderVScenes();
     const v=voices.find(x=>x.provider+':'+x.id===s)||voices.find(x=>x.featured)||voices.find(x=>x.locale==='te-IN')||voices[0];
     if(v)setCur(v);else $('#cur').innerHTML='<div class="nm">No voices loaded</div>';
   }catch(e){toast('Could not load voices',1);$('#cur').innerHTML='<div class="nm">No voices loaded</div>'}
-  renderTabs();renderList();renderMine();vVoiceShow();
+  renderTabs();renderList();renderMine();vVoiceShow();tVoiceShow();
+  try{tCfg=await(await fetch('/api/tools/config')).json()}catch(e){}
   try{const c=await(await fetch('/api/video/config')).json();$('#vWarn').style.display=c.gemini?'none':''}catch(e){}
   try{const j=sessionStorage.getItem('vs_job');if(j){vBusy=true;$('#vGo').disabled=true;pollJob(j)}}catch(e){}
   if(location.hash==='#clone')show('clone');

@@ -418,8 +418,10 @@ def index():
 
 import sys  # noqa: E402
 import video  # noqa: E402
+import tools  # noqa: E402
 
 video.init(app, sys.modules[__name__])
+tools.init(app, sys.modules[__name__])
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))

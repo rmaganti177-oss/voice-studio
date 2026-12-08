@@ -3,3 +3,4 @@ edge-tts
 gunicorn
 imageio-ffmpeg
 pillow
+numpy
