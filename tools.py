@@ -316,8 +316,44 @@ def run_stt(job, p, src):
 
 
 # ---------------------------------------------------------------- audiobook
+EDGE_BY_SCRIPT = [  # (first, last code point, edge voice)
+    (0x0C00, 0x0C7F, "te-IN-ShrutiNeural"), (0x0900, 0x097F, "hi-IN-SwaraNeural"),
+    (0x0B80, 0x0BFF, "ta-IN-PallaviNeural"), (0x0C80, 0x0CFF, "kn-IN-SapnaNeural"),
+    (0x0D00, 0x0D7F, "ml-IN-SobhanaNeural"), (0x0980, 0x09FF, "bn-IN-TanishaaNeural"),
+    (0x0A80, 0x0AFF, "gu-IN-DhwaniNeural"), (0x0600, 0x06FF, "ur-IN-GulNeural"),
+    (0x3040, 0x30FF, "ja-JP-NanamiNeural"),
+]
+_fb = {"used": False, "gem_dead_until": 0.0}
+
+
+def edge_voice_for(text):
+    counts = {}
+    for ch in text:
+        c = ord(ch)
+        for a, b, v in EDGE_BY_SCRIPT:
+            if a <= c <= b:
+                counts[v] = counts.get(v, 0) + 1
+    if counts:
+        return max(counts, key=counts.get)
+    return "en-US-JennyNeural"
+
+
 def tts_bytes(voice, text):
-    return A.synth_any(dict(voice, text=text))
+    """Speak text. If the chosen cloud voice is out of quota / unavailable, use a free Edge voice for the same language."""
+    prov = voice.get("provider")
+    if prov in ("gemini", "eleven") and not (prov == "gemini" and time.time() < _fb["gem_dead_until"]):
+        try:
+            return A.synth_any(dict(voice, text=text))
+        except Exception as e:
+            s = str(e)
+            if not any(k in s for k in ("429", "quota", "Quota", "401", "403", "limit", "RESOURCE_EXHAUSTED", "unusable", "not set", "404")):
+                raise
+            if prov == "gemini" and "429" in s:
+                _fb["gem_dead_until"] = time.time() + 1800
+    elif prov not in ("gemini", "eleven"):
+        return A.synth_any(dict(voice, text=text))
+    _fb["used"] = True
+    return A.synth_any({"provider": "edge", "voice": edge_voice_for(text), "text": text})
 
 
 def run_audiobook(job, p, src):
@@ -1013,8 +1049,11 @@ def worker(job, fn, p, src):
     if job.get("cancel"):
         return
     job["status"] = "running"
+    _fb["used"] = False
     try:
         fn(job, p, src)
+        if _fb["used"]:
+            job["message"] = (job.get("message") or "Done") + " (Your chosen voice was out of quota, so a free voice was used.)"
         if job.get("cancel"):
             raise Cancelled()
         job["status"] = "done"
