@@ -79,6 +79,7 @@ input[type=text]:focus,select:focus{border-color:#999}
 .pthumb .ps{position:absolute;right:3px;bottom:3px;background:#fffd;border-radius:4px;font-size:12px;padding:0 5px}
 .pthumb.busy{outline:2px solid #888}.pthumb.bad{outline:2px solid #b42318}
 body.dropping::after{content:"Drop pages here to read their text";position:fixed;inset:0;display:grid;place-items:center;font-size:22px;font-weight:600;background:#ffffffd9;border:3px dashed #888;z-index:99;pointer-events:none}
+.pprog{margin:0 0 10px;font-size:13px;color:#555}.pprog .pl{margin-bottom:5px}
 </style></head><body>
 <aside>
   <div class="brand"><div class="logo"><i style="height:8px"></i><i style="height:16px"></i><i style="height:11px"></i><i style="height:20px"></i><i style="height:7px"></i></div><b>Voice Studio</b></div>
@@ -269,7 +270,7 @@ $$('.nav').forEach(b=>b.onclick=()=>show(b.dataset.v));$('#cur').onclick=()=>sho
 const DB=new Promise((res,rej)=>{try{const r=indexedDB.open('voicestudio',1);r.onupgradeneeded=()=>r.result.createObjectStore('h',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
 const dbx=async(mode,f)=>{try{const d=await DB;return await new Promise((res,rej)=>{const t=d.transaction('h',mode);const q=f(t.objectStore('h'));t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)})}catch(e){return []}};
 /* page -> text */
-let pgBusy=false;
+let pgQ=[],pgRun=false,pgDone=0,pgTotal=0,pgDurs=[],pgBad=0,pgT0=0;
 const isPageFile=f=>/^image\/(png|jpe?g|webp)$/.test(f.type)||/\.(png|jpe?g|webp|pdf)$/i.test(f.name||'');
 function pageCtx(){
   if($('#v-pages').classList.contains('on'))return{ta:$('#pgText'),btn:$('#pgBtn'),strip:$('#pgStrip2')};
@@ -277,25 +278,52 @@ function pageCtx(){
   if(tKind==='audiobook'&&$('#v-tool').classList.contains('on')){const ta=$('#tForm [data-k=text]');if(ta)return{ta,btn:$('#tPage'),strip:$('#tStrip')}}
   return null;
 }
-async function extractPage(files,ctx){
+const fmtT=s=>s<60?`${Math.max(1,Math.round(s))} sec`:`${Math.floor(s/60)} min ${Math.round(s%60)} sec`;
+function pgProg(ctx,txt,pct){
+  let p=ctx.strip.nextElementSibling;
+  if(!p||!p.classList.contains('pprog')){p=document.createElement('div');p.className='pprog';p.innerHTML='<div class="pl"></div><div class="bar"><div></div></div>';ctx.strip.after(p)}
+  p.style.display=txt?'':'none';p.querySelector('.pl').textContent=txt;p.querySelector('.bar>div').style.width=pct+'%';
+}
+function extractPage(files,ctx){
   files=[...(files||[])].filter(isPageFile);if(!files.length){toast('Use PNG, JPG, WEBP images or a PDF',1);return}
-  if(pgBusy){toast('Still reading the previous pages, please wait',1);return}
-  const {ta,btn,strip}=ctx;pgBusy=true;const old=btn.textContent;btn.disabled=true;
-  ta.dataset.base=ta.value.trim()?ta.value.trim()+'\n\n':'';
-  const thumbs=files.map((f,i)=>{const d=document.createElement('div');d.className='pthumb';
-    d.innerHTML=(f.type.startsWith('image/')?`<img src="${URL.createObjectURL(f)}">`:'<div class="pdf">PDF</div>')+`<span class="pn">${i+1}</span><span class="ps">…</span>`;
-    strip.appendChild(d);return d});
-  const out=[];let bad=0;
-  for(let i=0;i<files.length;i++){
-    btn.innerHTML=`<span class="spin"></span>Reading ${i+1} of ${files.length}…`;thumbs[i].classList.add('busy');
-    try{const fd=new FormData();fd.append('file',files[i]);const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd});const d=await r.json();
-      if(!r.ok)throw new Error(d.error||'Could not read the page');out.push(d.text);thumbs[i].querySelector('.ps').textContent='✓'}
-    catch(e){bad++;out.push(`[Could not read ${files[i].name}: ${e.message}]`);thumbs[i].querySelector('.ps').textContent='✗';thumbs[i].classList.add('bad');toast(`${files[i].name}: ${e.message}`,1)}
-    thumbs[i].classList.remove('busy');
-    ta.value=(ta.dataset.base+out.join('\n\n')).trim();ta.dispatchEvent(new Event('input'));
-  }
-  pgBusy=false;btn.disabled=false;btn.textContent=old;
-  toast(bad?`Done, ${bad} of ${files.length} failed`:`Text extracted from ${files.length} file${files.length>1?'s':''}`,bad?1:0);
+  const {ta,strip}=ctx;
+  if(!pgRun){ta.dataset.base=ta.value.trim()?ta.value.trim()+'\n\n':'';ta._res=[];pgDone=0;pgTotal=0;pgDurs=[];pgBad=0;pgT0=Date.now()}
+  if(!ta._res){ta._res=[];ta.dataset.base=ta.value.trim()?ta.value.trim()+'\n\n':''}
+  files.forEach(f=>{
+    const d=document.createElement('div');d.className='pthumb';
+    d.innerHTML=(f.type.startsWith('image/')?`<img src="${URL.createObjectURL(f)}">`:'<div class="pdf">PDF</div>')+`<span class="pn">${ta._res.length+1}</span><span class="ps">⏳</span>`;
+    strip.appendChild(d);
+    const slot=ta._res.length;ta._res.push(null);pgTotal++;
+    pgQ.push({f,ctx,d,slot});
+  });
+  if(files.length>1||pgRun)toast(`${files.length} page${files.length>1?'s':''} added to the queue`);
+  if(!pgRun)pgLoop();
+}
+async function pgOne(it){
+  const {f,ctx,d,slot}=it,ta=ctx.ta,t0=Date.now();d.classList.add('busy');
+  try{const fd=new FormData();fd.append('file',f);const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd});const j=await r.json();
+    if(!r.ok)throw new Error(j.error||'Could not read the page');ta._res[slot]=j.text;d.querySelector('.ps').textContent='✓'}
+  catch(e){pgBad++;ta._res[slot]=`[Could not read ${f.name}: ${e.message}]`;d.querySelector('.ps').textContent='✗';d.classList.add('bad');toast(`${f.name}: ${e.message}`,1)}
+  d.classList.remove('busy');pgDurs.push((Date.now()-t0)/1000);pgDone++;
+  ta.value=(ta.dataset.base+ta._res.filter(x=>x!==null).join('\n\n')).trim();ta.dispatchEvent(new Event('input'));
+}
+async function pgLoop(){
+  pgRun=true;const ctxs=new Set();
+  const tick=()=>{
+    const last=pgQ[0]?.ctx||[...ctxs][0];if(!last)return;
+    const pct=pgTotal?Math.round(pgDone/pgTotal*100):0;
+    const avg=pgDurs.length?pgDurs.reduce((a,b)=>a+b,0)/pgDurs.length:0;
+    const left=pgTotal-pgDone;
+    const eta=avg?`about ${fmtT(left*avg/2)} left`:'calculating time…';
+    ctxs.forEach(c=>{pgProg(c,`Reading page ${Math.min(pgDone+1,pgTotal)} of ${pgTotal} · ${pct}% · ${eta}`,pct);c.btn.disabled=true;c.btn.dataset.old=c.btn.dataset.old||c.btn.textContent;c.btn.innerHTML=`<span class="spin"></span>${pct}%`});
+  };
+  const iv=setInterval(tick,1000);
+  const worker=async()=>{while(pgQ.length){const it=pgQ.shift();ctxs.add(it.ctx);tick();await pgOne(it);tick()}};
+  await Promise.all([worker(),worker()]);
+  clearInterval(iv);
+  ctxs.forEach(c=>{pgProg(c,`Done: ${pgTotal} page${pgTotal>1?'s':''} in ${fmtT((Date.now()-pgT0)/1000)}`,100);c.btn.disabled=false;c.btn.textContent=c.btn.dataset.old||'Upload pages';delete c.btn.dataset.old});
+  pgRun=false;
+  toast(pgBad?`Done, ${pgBad} of ${pgTotal} failed`:`Text extracted from ${pgTotal} page${pgTotal>1?'s':''}`,pgBad?1:0);
 }
 $('#pageBtn').onclick=()=>$('#pageFile').click();
 $('#pageFile').onchange=e=>{extractPage(e.target.files,pageCtx());e.target.value=''};
@@ -307,7 +335,7 @@ $('#pgCopy').onclick=async()=>{const t=$('#pgText').value;if(!t.trim()){toast('N
 $('#pgDl').onclick=()=>{const t=$('#pgText').value;if(!t.trim()){toast('Nothing to download yet',1);return}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:'text/plain;charset=utf-8'}));a.download='pages.txt';document.body.appendChild(a);a.click();a.remove()};
 $('#pgTts').onclick=()=>{const t=$('#pgText').value;if(!t.trim()){toast('Nothing to send yet',1);return}$('#text').value=t;$('#text').dispatchEvent(new Event('input'));show('tts')};
 $('#pgBook').onclick=()=>{const t=$('#pgText').value;if(!t.trim()){toast('Nothing to send yet',1);return}show('tool:audiobook');const ta=$('#tForm [data-k=text]');if(ta)ta.value=t};
-$('#pgClear').onclick=()=>{$('#pgText').value='';$('#pgStrip2').innerHTML='';$('#pgCount').textContent=''};
+$('#pgClear').onclick=()=>{if(pgRun){toast('Still reading pages, please wait',1);return}$('#pgText').value='';$('#pgText')._res=[];$('#pgStrip2').innerHTML='';$('#pgCount').textContent='';const p=$('#pgStrip2').nextElementSibling;if(p&&p.classList.contains('pprog'))p.style.display='none'};
 /* drag & drop and paste pages */
 ['dragenter','dragover'].forEach(ev=>document.addEventListener(ev,e=>{if(pageCtx()&&[...(e.dataTransfer?.types||[])].includes('Files')){e.preventDefault();document.body.classList.add('dropping')}}));
 ['dragleave','drop'].forEach(ev=>document.addEventListener(ev,e=>{if(ev==='drop'||e.target===document.documentElement||!e.relatedTarget)document.body.classList.remove('dropping')}));
