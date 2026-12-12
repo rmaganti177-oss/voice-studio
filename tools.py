@@ -1094,6 +1094,33 @@ def init(app, main):
         return jsonify({"gemini": bool(A.GEMINI_KEY), "ffmpeg": bool(ff()), "langs": LANGS,
                         "sfx": [i[0] for i in SFX], "moods": list(MOODS)})
 
+    @app.post("/api/tools/extract-text")
+    def t_extract():
+        """Read the text from a photo / scan / PDF page in correct reading order (columns handled)."""
+        up = request.files.get("file")
+        if not up or not up.filename:
+            return jsonify({"error": "Choose an image or PDF first."}), 400
+        nm = up.filename.lower()
+        mt = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "pdf": "application/pdf"}.get(nm.rsplit(".", 1)[-1])
+        if not mt:
+            return jsonify({"error": "Please use a PNG, JPG, WEBP image or a PDF."}), 400
+        data = up.read()
+        if len(data) > 18 * 1024 * 1024:
+            return jsonify({"error": "File is too big (limit 18 MB)."}), 400
+        try:
+            need_gemini()
+            prompt = (
+                "Extract ALL the text from this page exactly as printed, in the correct natural reading order. "
+                "If the page has two or more columns, write the whole first (left) column from top to bottom, then the next column. "
+                "Keep each heading on its own line. Join the lines of a paragraph into one paragraph, and separate paragraphs with a blank line. "
+                "Fix obvious scan or print errors only when you are sure. Do not translate, summarise or add comments. "
+                "Ignore page numbers, watermarks and repeated headers. Return only the text.")
+            txt = gem_text([{"inline_data": {"mime_type": mt, "data": base64.b64encode(data).decode()}}, {"text": prompt}],
+                           json_mode=False, timeout=120)
+        except Exception as e:
+            return jsonify({"error": str(e)[:500]}), 500
+        return jsonify({"text": txt})
+
     @app.post("/api/tools/<kind>")
     def t_start(kind):
         if kind not in KINDS:
