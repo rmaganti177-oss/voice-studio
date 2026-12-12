@@ -364,6 +364,66 @@ def api_replicate():
     return jsonify({"id": res.get("id") or str(res.get("name", "")).split("/")[-1], "name": name})
 
 
+def _multipart(fields, files):
+    import uuid as _u
+    bd = "----vs" + _u.uuid4().hex
+    out = []
+    for k, v in fields.items():
+        out.append(f'--{bd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    for k, fn, ct, data in files:
+        out.append(f'--{bd}\r\nContent-Disposition: form-data; name="{k}"; filename="{fn}"\r\nContent-Type: {ct}\r\n\r\n'.encode() + data + b"\r\n")
+    out.append(f"--{bd}--\r\n".encode())
+    return b"".join(out), f"multipart/form-data; boundary={bd}"
+
+
+@app.post("/api/eleven/clone")
+def api_eleven_clone():
+    """Instant voice clone in the user's own ElevenLabs account (needs a plan that includes cloning)."""
+    if not EL_KEY:
+        return jsonify({"error": "ELEVENLABS_API_KEY is not set on the server."}), 400
+    if request.form.get("permission") != "yes":
+        return jsonify({"error": "Please confirm that the person agreed to this."}), 400
+    name = (request.form.get("name") or "My voice").strip()[:60] or "My voice"
+    files = []
+    for f in request.files.getlist("files")[:5]:
+        if not (f.filename or "").lower().endswith(".mp3"):
+            return jsonify({"error": "Only MP3 files are accepted."}), 400
+        files.append(("files", re.sub(r"[^A-Za-z0-9._-]", "_", f.filename), "audio/mpeg", f.read()))
+    if not files:
+        return jsonify({"error": "Choose at least one MP3 recording."}), 400
+    body, ctype = _multipart({"name": name, "remove_background_noise": "false",
+                              "description": "Cloned in Voice Studio with the speaker's permission"}, files)
+    req = urllib.request.Request("https://api.elevenlabs.io/v1/voices/add", data=body, method="POST",
+                                 headers={"xi-api-key": EL_KEY, "Content-Type": ctype})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            res = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        msg = e.read().decode("utf8", "replace")[:400]
+        if e.code == 401:
+            msg = "ElevenLabs rejected the API key (401). Replace ELEVENLABS_API_KEY on Render with a working key. " + msg
+        elif e.code in (402, 403) or "can_not_use_instant_voice_cloning" in msg:
+            msg = "Your ElevenLabs plan does not include instant voice cloning. " + msg
+        return jsonify({"error": msg}), 500
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    _cache.pop("eleven", None)
+    return jsonify({"id": res.get("voice_id"), "name": name})
+
+
+@app.delete("/api/eleven/voice/<vid>")
+def api_eleven_delete(vid):
+    if not EL_KEY or not re.fullmatch(r"[A-Za-z0-9]{10,40}", vid):
+        return jsonify({"error": "Invalid voice."}), 400
+    req = urllib.request.Request("https://api.elevenlabs.io/v1/voices/" + vid, method="DELETE", headers={"xi-api-key": EL_KEY})
+    try:
+        urllib.request.urlopen(req, timeout=40).read()
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    _cache.pop("eleven", None)
+    return jsonify({"ok": True})
+
+
 @app.delete("/api/replicate/<vid>")
 def api_replicate_delete(vid):
     if not GEMINI_KEY or not re.fullmatch(r"voice_[A-Za-z0-9_-]+", vid):

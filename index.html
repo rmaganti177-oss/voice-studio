@@ -196,6 +196,15 @@ input[type=text]:focus,select:focus{border-color:#999}
     <audio id="cConAud" controls style="width:100%;display:none;margin-top:8px"></audio>
     <button class="btn" id="cCreate" style="margin-top:22px" disabled>Create my voice</button>
   </div>
+  <div class="card step" style="max-width:720px;margin-top:22px">
+    <div style="font-weight:600;font-size:16px">Clone with ElevenLabs</div>
+    <div class="mut" style="margin:6px 0 0;font-size:13px">Another way to add a voice: no spoken consent clip. It needs a working ElevenLabs key on the server and an ElevenLabs plan that includes instant voice cloning.</div>
+    <div class="lab">Voice name</div><input type="text" id="eName" value="Family voice">
+    <div class="lab">MP3 recordings <span>1 to 5 files of the same person, clear speech</span></div>
+    <input type="file" id="eFiles" accept=".mp3,audio/mpeg" multiple>
+    <label class="row" style="margin-top:16px"><input type="checkbox" id="ePerm"> This is my own voice, or the person has agreed to have their voice cloned.</label>
+    <button class="btn" id="eGo" style="margin-top:18px">Clone voice</button>
+  </div>
   <h2 style="margin:30px 0 4px;font-size:18px">Your voices</h2>
   <div id="cList"></div>
 </div></section>
@@ -351,13 +360,23 @@ $('#cCreate').onclick=async()=>{
   }catch(e){toast(e.message,1)}
   b.textContent='Create my voice';ready();
 };
+$('#eGo').onclick=async()=>{
+  const fs=$('#eFiles').files;if(!fs.length){toast('Choose an MP3 first',1);return}
+  if(!$('#ePerm').checked){toast('Please confirm the person agreed',1);return}
+  const fd=new FormData();fd.append('name',$('#eName').value);fd.append('permission','yes');[...fs].slice(0,5).forEach(f=>fd.append('files',f));
+  const b=$('#eGo');b.disabled=true;b.innerHTML='<span class="spin"></span>Cloning…';
+  try{const r=await fetch('/api/eleven/clone',{method:'POST',body:fd});const d=await r.json();if(!r.ok)throw new Error(d.error||'Failed');toast('Voice created');$('#eFiles').value='';await reloadVoices(d.id)}
+  catch(e){toast(e.message,1)}
+  b.disabled=false;b.textContent='Clone voice';
+};
+function isMine(v){return v.custom||(v.provider==='eleven'&&(v.tags||[]).includes('Cloned'))}
 function renderMine(){
-  const mine=voices.filter(v=>v.custom),box=$('#cList');
+  const mine=voices.filter(isMine),box=$('#cList');
   box.innerHTML=mine.length?'':'<div class="empty" style="text-align:left;padding:12px 0">No custom voices yet.</div>';
   mine.forEach(v=>{const d=document.createElement('div');d.className='vrow';
-    d.innerHTML=`<div class="av" style="background:${grad(v.id)}"></div><div class="info"><div class="nm">${esc(v.name)}</div><div class="mut" style="font-size:13px">Your voice · ${esc(v.id)}</div></div><button class="btn sm use">Use voice</button><button class="btn ghost sm del">Delete</button>`;
+    d.innerHTML=`<div class="av" style="background:${grad(v.id)}"></div><div class="info"><div class="nm">${esc(v.name)}</div><div class="mut" style="font-size:13px">${v.provider==='eleven'?'ElevenLabs clone':'Your voice · '+esc(v.id)}</div></div><button class="btn sm use">Use voice</button><button class="btn ghost sm del">Delete</button>`;
     d.querySelector('.use').onclick=()=>{setCur(v);show('tts')};
-    d.querySelector('.del').onclick=async()=>{if(!confirm('Delete this voice from your Google project?'))return;const r=await fetch('/api/replicate/'+v.id,{method:'DELETE'});if(r.ok){toast('Deleted');await reloadVoices()}else toast('Delete failed',1)};
+    d.querySelector('.del').onclick=async()=>{if(!confirm('Delete this voice from your Google project?'))return;const r=await fetch((v.provider==='eleven'?'/api/eleven/voice/':'/api/replicate/')+v.id,{method:'DELETE'});if(r.ok){toast('Deleted');await reloadVoices()}else toast('Delete failed',1)};
     box.appendChild(d)})}
 async function reloadVoices(selectId){
   const r=await(await fetch('/api/voices')).json();voices=r.voices;renderTabs();renderList();renderMine();
