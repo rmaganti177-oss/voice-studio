@@ -354,8 +354,8 @@ async function pgOne(it){
   it.state='running';
   const {f,ctx,d,slot}=it,ta=ctx.ta,t0=Date.now();d.classList.add('busy');
   let ok=false,msg='';
-  for(let a=0;a<3&&!ok;a++){
-    if(a){await new Promise(r=>setTimeout(r,4000*a));if(it.removed)return}
+  for(let a=0;a<4&&!ok;a++){
+    if(a){d.querySelector('.ps').textContent='↻';await new Promise(r=>setTimeout(r,[0,5000,15000,30000][a]));if(it.removed)return}
     try{const fd=new FormData();fd.append('file',await pgShrink(f));const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd,signal:it.ac.signal});const j=await r.json();
       if(!r.ok)throw new Error(j.error||'Could not read the page');ta._res[slot]=j.text;ok=true}
     catch(e){if(it.removed)return;msg=e.message}

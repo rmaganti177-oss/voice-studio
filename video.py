@@ -62,21 +62,38 @@ def ffmpeg_exe():
         return shutil.which("ffmpeg")
 
 
+_kidx = [0]
+
+
 def _req(method, url, body=None, timeout=170, raw=False):
+    """Gemini call. With several keys set, a key that is out of quota (429) is skipped and the next key is used."""
     data = json.dumps(body).encode() if body is not None else None
-    r = urllib.request.Request(url, data=data, method=method, headers={
-        "x-goog-api-key": A.GEMINI_KEY, "Content-Type": "application/json"})
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(r, timeout=timeout) as resp:
-                b = resp.read()
-            break
-        except urllib.error.HTTPError as e:
-            if e.code in (500, 502, 503, 504) and attempt < 2 and method == "POST":
-                time.sleep(4 * (attempt + 1))
-                continue
-            raise RuntimeError(f"Gemini API {e.code}: {e.read().decode('utf8', 'replace')[:400]}")
-    return b if raw else (json.loads(b) if b else {})
+    keys = list(getattr(A, "GEMINI_KEYS", None) or [A.GEMINI_KEY])
+    n = len(keys)
+    err = None
+    for ki in range(n):
+        idx = (_kidx[0] + ki) % n
+        r = urllib.request.Request(url, data=data, method=method, headers={
+            "x-goog-api-key": keys[idx], "Content-Type": "application/json"})
+        b = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(r, timeout=timeout) as resp:
+                    b = resp.read()
+                break
+            except urllib.error.HTTPError as e:
+                msg = e.read().decode("utf8", "replace")[:400]
+                err = RuntimeError(f"Gemini API {e.code}: {msg}")
+                if e.code in (500, 502, 503, 504) and attempt < 2 and method == "POST":
+                    time.sleep(4 * (attempt + 1))
+                    continue
+                if e.code == 429 and ki < n - 1:
+                    break  # this key is out of quota: try the next key
+                raise err
+        if b is not None:
+            _kidx[0] = idx
+            return b if raw else (json.loads(b) if b else {})
+    raise err or RuntimeError("Gemini request failed")
 
 
 def _walk(o, fn):

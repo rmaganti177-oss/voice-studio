@@ -30,7 +30,12 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 app = Flask(__name__)
 EL_KEY = os.environ.get("ELEVENLABS_API_KEY", "").strip()
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
-GEMINI_KEY = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+_kraw = ",".join(os.environ.get(n, "") for n in ("GEMINI_API_KEY", "GEMINI_API_KEYS", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4", "GOOGLE_API_KEY"))
+GEMINI_KEYS = []
+for _k in re.split(r"[,\s;]+", _kraw):
+    if _k.strip() and _k.strip() not in GEMINI_KEYS:
+        GEMINI_KEYS.append(_k.strip())
+GEMINI_KEY = GEMINI_KEYS[0] if GEMINI_KEYS else ""  # first key; extra keys are used automatically when one runs out
 GEMINI_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts")
 GEMINI_FALLBACK = os.environ.get("GEMINI_TTS_FALLBACK", "gemini-3.1-flash-tts-preview")
 _cache = {}
