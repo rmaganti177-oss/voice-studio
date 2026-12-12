@@ -78,6 +78,15 @@ input[type=text]:focus,select:focus{border-color:#999}
 .pthumb .pn{position:absolute;left:3px;top:3px;background:#000a;color:#fff;border-radius:4px;font-size:11px;padding:0 5px}
 .pthumb .ps{position:absolute;right:3px;bottom:3px;background:#fffd;border-radius:4px;font-size:12px;padding:0 5px}
 .pthumb .px{position:absolute;right:3px;top:3px;width:20px;height:20px;border:0;border-radius:50%;background:#000c;color:#fff;font-size:14px;line-height:20px;padding:0;cursor:pointer;display:grid;place-items:center}.pthumb .px:hover{background:#b42318}
+.pthumb{cursor:zoom-in}
+#lb{position:fixed;inset:0;background:#000d;z-index:9999;display:none;align-items:center;justify-content:center;flex-direction:column}
+#lb.on{display:flex}#lb .lbw{flex:1;width:100%;overflow:auto;display:flex;padding:56px 70px 20px}
+#lb img{margin:auto;max-width:100%;height:auto;cursor:zoom-in;border-radius:4px;background:#fff}#lb img.z{max-width:none;cursor:zoom-out}
+#lb .lbt{position:absolute;top:12px;left:0;right:0;text-align:center;color:#fff;font-size:14px;pointer-events:none}
+#lb button{position:absolute;border:0;border-radius:50%;width:42px;height:42px;background:#fff3;color:#fff;font-size:24px;cursor:pointer}#lb button:hover{background:#fff6}
+#lb .lbx{top:8px;right:14px}#lb .lbp{left:12px;top:50%}#lb .lbn{right:12px;top:50%}
+.pthumb:hover{outline:2px solid #666}
+.pthumb:hover{outline:2px solid #666}
 .pthumb.busy{outline:2px solid #888}.pthumb.bad{outline:2px solid #b42318}
 body.dropping::after{content:"Drop pages here to read their text";position:fixed;inset:0;display:grid;place-items:center;font-size:22px;font-weight:600;background:#ffffffd9;border:3px dashed #888;z-index:99;pointer-events:none}
 .pprog{margin:0 0 10px;font-size:13px;color:#555}.pprog .pl{margin-bottom:5px}
@@ -294,6 +303,8 @@ function extractPage(files,ctx){
     const d=document.createElement('div');d.className='pthumb';
     d.innerHTML=(f.type.startsWith('image/')?`<img src="${URL.createObjectURL(f)}">`:'<div class="pdf">PDF</div>')+`<span class="pn">${ta._res.length+1}</span><span class="ps">⏳</span><button type="button" class="px" title="Remove" aria-label="Remove">×</button>`;
     strip.appendChild(d);
+    if(f.type.startsWith('image/')){d.dataset.src=d.querySelector('img').src;d.onclick=ev=>{if(ev.target.closest('.px,.ps'))return;lbOpen(strip,d)}}
+    else d.onclick=ev=>{if(ev.target.closest('.px,.ps'))return;window.open(URL.createObjectURL(f),'_blank')}
     const slot=ta._res.length;ta._res.push(null);pgTotal++;
     const it={f,ctx,d,slot,ac:new AbortController(),state:'queued'};
     pgQ.push(it);
@@ -302,6 +313,21 @@ function extractPage(files,ctx){
   if(files.length>1||pgRun)toast(`${files.length} page${files.length>1?'s':''} added to the queue`);
   if(!pgRun)pgLoop();
 }
+let lbI=0,lbL=[];
+function lbOpen(strip,d){
+  lbL=[...strip.querySelectorAll('.pthumb')].filter(x=>x.dataset.src);lbI=lbL.indexOf(d);if(lbI<0)return;
+  let lb=document.getElementById('lb');
+  if(!lb){lb=document.createElement('div');lb.id='lb';lb.innerHTML='<div class="lbt"></div><button class="lbx" aria-label="Close">×</button><button class="lbp" aria-label="Previous">‹</button><button class="lbn" aria-label="Next">›</button><div class="lbw"><img alt="Page"></div>';document.body.appendChild(lb);
+    lb.querySelector('.lbx').onclick=lbClose;lb.querySelector('.lbp').onclick=()=>lbGo(-1);lb.querySelector('.lbn').onclick=()=>lbGo(1);
+    lb.querySelector('img').onclick=e=>e.target.classList.toggle('z');
+    lb.querySelector('.lbw').onclick=e=>{if(e.target.classList.contains('lbw'))lbClose()};
+    document.addEventListener('keydown',e=>{if(!lb.classList.contains('on'))return;if(e.key==='Escape')lbClose();if(e.key==='ArrowLeft')lbGo(-1);if(e.key==='ArrowRight')lbGo(1)})}
+  lb.classList.add('on');lbShow()}
+function lbClose(){const lb=document.getElementById('lb');if(lb)lb.classList.remove('on')}
+function lbGo(n){lbI=(lbI+n+lbL.length)%lbL.length;lbShow()}
+function lbShow(){const lb=document.getElementById('lb'),t=lbL[lbI],im=lb.querySelector('img');im.classList.remove('z');im.src=t.dataset.src;
+  lb.querySelector('.lbt').textContent=`Page ${[...t.parentNode.children].indexOf(t)+1} of ${t.parentNode.children.length} · click the page to zoom · ← → to move · Esc to close`;
+  lb.querySelector('.lbw').scrollTo(0,0);lb.querySelector('.lbp').style.display=lb.querySelector('.lbn').style.display=lbL.length>1?'':'none'}
 function pgRemove(it){
   const {ctx,d,slot}=it,ta=ctx.ta;
   if(it.state==='queued'){const i=pgQ.indexOf(it);if(i>=0)pgQ.splice(i,1);pgTotal--}
