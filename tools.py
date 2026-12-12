@@ -1112,12 +1112,58 @@ def init(app, main):
             "Extract ALL the text from this page exactly as printed, in the correct natural reading order. "
             "If the page has two or more columns, write the whole first (left) column from top to bottom, then the next column. "
             "Keep each heading on its own line. Join the lines of a paragraph into one paragraph, and separate paragraphs with a blank line. "
-            "Fix obvious scan or print errors only when you are sure. Do not translate, summarise or add comments. "
-            "Ignore page numbers, watermarks and repeated headers. If there are several pages, give them in page order. Return only the text.")
+            "Write bullet points one per line, starting with '• '. "
+            "TABLES: never use pipes, dashes or markdown. Read every table row by row. Write each row as one short paragraph in the form "
+            "'<first column value>. <column heading>: <cell text>. <column heading>: <cell text>.' using the printed column headings, "
+            "so the table reads naturally when spoken aloud. "
+            "PICTURES, DIAGRAMS, MAPS, CHARTS AND PHOTOS: do not describe them and do not write [Image] or [Diagram] notes. "
+            "Write only the words that are printed inside or around them (title, labels, captions), each on its own line, in a sensible order "
+            "(title first, then labels from top to bottom, left to right). If a picture has no printed words, skip it completely. "
+            "Do not use markdown symbols such as ** or #. Fix obvious scan or print errors only when you are sure. "
+            "Do not translate, summarise or add comments. Ignore page numbers, watermarks and repeated headers. "
+            "If there are several pages, give them in page order. Return only the text.")
+
+        def tidy(txt):
+            out, rows = [], []
+
+            def flush():
+                if not rows:
+                    return
+                cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows]
+                cells = [c for c in cells if not all(re.fullmatch(r":?-{2,}:?", x) or not x for x in c)]
+                if len(cells) > 1:
+                    hd = cells[0]
+                    for r in cells[1:]:
+                        bits = []
+                        for i, v in enumerate(r):
+                            if not v:
+                                continue
+                            h = hd[i] if i < len(hd) else ""
+                            bits.append((f"{h}: {v}" if h and i else v).rstrip(". "))
+                        out.append(". ".join(bits) + ".")
+                        out.append("")
+                else:
+                    for r in cells:
+                        out.append(". ".join(x for x in r if x))
+                rows.clear()
+            for ln in txt.splitlines():
+                s = ln.strip()
+                if s.startswith("|") and s.count("|") >= 2:
+                    rows.append(s)
+                    continue
+                flush()
+                if re.fullmatch(r"\[(?:image|diagram|figure|picture|chart|map|photo|illustration)[^\]]*\]", s, re.I):
+                    continue
+                ln = re.sub(r"\*\*(.+?)\*\*", r"\1", ln)
+                ln = re.sub(r"^\s*#{1,6}\s+", "", ln)
+                ln = re.sub(r"^(\s*)[*\-]\s+", r"\1• ", ln)
+                out.append(ln)
+            flush()
+            return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
         def read_part(raw, mime):
-            return gem_text([{"inline_data": {"mime_type": mime, "data": base64.b64encode(raw).decode()}}, {"text": prompt}],
-                            json_mode=False, timeout=150)
+            return tidy(gem_text([{"inline_data": {"mime_type": mime, "data": base64.b64encode(raw).decode()}}, {"text": prompt}],
+                                 json_mode=False, timeout=150))
         try:
             need_gemini()
             if mt != "application/pdf":
@@ -1142,7 +1188,12 @@ def init(app, main):
         except ImportError:
             return jsonify({"error": "PDF support is not installed on the server. Use page images instead."}), 500
         except Exception as e:
-            return jsonify({"error": str(e)[:500]}), 500
+            s = str(e)
+            if "busy" in s or "API 404" in s or "API 429" in s or "API 503" in s:
+                s = "The reading service is busy. Tap the red \u2717 on this page to try again."
+            elif "API 40" in s:
+                s = "Gemini rejected this request. Check the Gemini key on the server."
+            return jsonify({"error": s[:300]}), 500
 
     @app.post("/api/tools/<kind>")
     def t_start(kind):

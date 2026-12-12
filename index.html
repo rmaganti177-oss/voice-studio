@@ -316,9 +316,17 @@ async function pgOne(it){
   if(it.state==='removed')return;
   it.state='running';
   const {f,ctx,d,slot}=it,ta=ctx.ta,t0=Date.now();d.classList.add('busy');
-  try{const fd=new FormData();fd.append('file',f);const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd,signal:it.ac.signal});const j=await r.json();
-    if(!r.ok)throw new Error(j.error||'Could not read the page');ta._res[slot]=j.text;d.querySelector('.ps').textContent='✓'}
-  catch(e){if(it.removed)return;pgBad++;ta._res[slot]=`[Could not read ${f.name}: ${e.message}]`;d.querySelector('.ps').textContent='✗';d.classList.add('bad');toast(`${f.name}: ${e.message}`,1)}
+  let ok=false,msg='';
+  for(let a=0;a<3&&!ok;a++){
+    if(a){await new Promise(r=>setTimeout(r,4000*a));if(it.removed)return}
+    try{const fd=new FormData();fd.append('file',f);const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd,signal:it.ac.signal});const j=await r.json();
+      if(!r.ok)throw new Error(j.error||'Could not read the page');ta._res[slot]=j.text;ok=true}
+    catch(e){if(it.removed)return;msg=e.message}
+  }
+  const ps=d.querySelector('.ps');
+  if(ok){ps.textContent='✓';ps.onclick=null;ps.style.cursor=''}
+  else{pgBad++;it.failed=true;ta._res[slot]=null;ps.textContent='✗';ps.title='Tap to try again';ps.style.cursor='pointer';d.classList.add('bad');toast(msg,1);
+    ps.onclick=ev=>{ev.stopPropagation();if(it.state!=='done'||!it.failed)return;it.failed=false;it.state='queued';pgBad--;pgDone--;d.classList.remove('bad');ps.textContent='⏳';ps.onclick=null;pgQ.push(it);if(!pgRun)pgLoop()}}
   d.classList.remove('busy');pgDurs.push((Date.now()-t0)/1000);pgDone++;it.state='done';
   ta.value=(ta.dataset.base+ta._res.filter(x=>x!==null).join('\n\n')).trim();ta.dispatchEvent(new Event('input'));
 }
