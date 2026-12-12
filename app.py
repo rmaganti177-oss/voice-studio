@@ -359,7 +359,11 @@ def api_replicate():
                 "consent_audio": {"mime_type": "audio/wav", "data": d["consent"]},
             }}})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        m = str(e)
+        if "403" in m and ("Paid Quota" in m or "PERMISSION_DENIED" in m):
+            m = ("Google only allows voice cloning on a paid Gemini plan (Paid Tier 1 or higher), and this key is on the free plan. "
+                 "Use 'Clone with ElevenLabs' below instead, or upgrade the Gemini project's billing.")
+        return jsonify({"error": m}), 500
     _cache.pop("custom", None)
     return jsonify({"id": res.get("id") or str(res.get("name", "")).split("/")[-1], "name": name})
 
@@ -464,6 +468,16 @@ def api_tts():
     d = request.get_json(force=True)
     try:
         audio, mt = synth_any(d)
+        if mt == "audio/wav":  # MP3 only: smaller and easier to download
+            try:
+                import subprocess, imageio_ffmpeg
+                r = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-f", "wav", "-i", "pipe:0",
+                                    "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "pipe:1"],
+                                   input=audio, capture_output=True, timeout=120)
+                if r.returncode == 0 and r.stdout:
+                    audio, mt = r.stdout, "audio/mpeg"
+            except Exception:
+                pass
         return Response(audio, mimetype=mt)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400

@@ -234,11 +234,18 @@ $$('.nav').forEach(b=>b.onclick=()=>show(b.dataset.v));$('#cur').onclick=()=>sho
 /* history db */
 const DB=new Promise((res,rej)=>{try{const r=indexedDB.open('voicestudio',1);r.onupgradeneeded=()=>r.result.createObjectStore('h',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
 const dbx=async(mode,f)=>{try{const d=await DB;return await new Promise((res,rej)=>{const t=d.transaction('h',mode);const q=f(t.objectStore('h'));t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)})}catch(e){return []}};
+/* downloads */
+const safeName=n=>String(n||'audio').replace(/[\\/:*?"<>|]+/g,'_').trim().slice(0,80)||'audio';
+async function saveUrl(url,name){
+  try{const r=await fetch(url);if(!r.ok)throw new Error('Download failed ('+r.status+')');const b=await r.blob();
+    const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=safeName(name);document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),20000)}
+  catch(e){toast(e.message,1)}
+}
 /* player */
 let playing=null;
 function player(url,title,sub,extra='',ext='mp3'){
   const d=document.createElement('div');d.className='res';
-  d.innerHTML=`<button class="pp">▶</button><div class="meta"><div class="t"><b>${esc(title)}</b></div><div class="mut t" style="font-size:13px">${esc(sub)}</div><div class="bar"><div></div></div></div><a class="btn ghost sm" style="text-decoration:none" download="${esc(title)}.${ext}" href="${url}">Download</a>${extra}`;
+  d.innerHTML=`<button class="pp">▶</button><div class="meta"><div class="t"><b>${esc(title)}</b></div><div class="mut t" style="font-size:13px">${esc(sub)}</div><div class="bar"><div></div></div></div><a class="btn ghost sm" style="text-decoration:none" download="${esc(safeName(title))}.${ext}" href="${url}">Download</a>${extra}`;
   const a=new Audio(url),b=d.querySelector('.pp'),f=d.querySelector('.bar>div');
   b.onclick=()=>{if(a.paused){if(playing&&playing!==a)playing.pause();playing=a;a.play()}else a.pause()};
   a.onplay=()=>b.textContent='❚❚';a.onpause=a.onended=()=>b.textContent='▶';
@@ -536,9 +543,10 @@ function renderTool(j){
     if(vid)h+=`<video controls playsinline src="${vid.url}" style="width:100%;max-width:560px;border-radius:12px;margin:8px 0;background:#000"></video>`;
     if(aud)h+=`<audio controls src="${aud.url}" style="width:100%;margin:8px 0"></audio>`;
     if(j.text)h+=`<textarea class="ta" id="tText" rows="8" readonly style="margin-top:8px"></textarea><div class="row" style="margin-top:8px"><button class="btn ghost sm" id="tCopy">Copy text</button></div>`;
-    h+=`<div class="row" style="margin-top:12px">${j.outputs.map(o=>`<a class="btn ghost" style="text-decoration:none" href="${o.url}?download=1">${esc(o.label)}</a>`).join('')}</div><div class="mut" style="font-size:12px;margin-top:10px">Files are kept for a few hours, so download now.</div>`;
+    h+=`<div class="row" style="margin-top:12px">${j.outputs.map(o=>`<a class="btn ghost" style="text-decoration:none;cursor:pointer" data-dl="${o.url}?download=1" data-name="${esc(o.name)}" href="${o.url}?download=1">${esc(o.label)}</a>`).join('')}</div><div class="mut" style="font-size:12px;margin-top:10px">Files are kept for a few hours, so download now.</div>`;
   }
   box.innerHTML=h+'</div>';
+  box.querySelectorAll('a[data-dl]').forEach(a=>a.onclick=e=>{e.preventDefault();saveUrl(a.dataset.dl,a.dataset.name)});
   const tx=$('#tText');if(tx){tx.value=j.text;$('#tCopy').onclick=()=>{navigator.clipboard.writeText(j.text);toast('Copied')}}
   const c=$('#tCancel');if(c)c.onclick=async()=>{await fetch('/api/tools/job/'+j.id,{method:'DELETE'});toast('Cancelling after this step…')};
 }
