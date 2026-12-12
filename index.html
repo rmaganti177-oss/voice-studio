@@ -99,8 +99,8 @@ input[type=text]:focus,select:focus{border-color:#999}
     <div class="card">
       <textarea id="text" placeholder="Start typing here or paste any text you want to turn into lifelike speech…"></textarea>
       <div class="cbar"><span class="mut" id="count">0 characters</span><span class="sp"></span>
-        <button class="btn ghost sm" id="pageBtn" title="Take the text from a photo, scan or PDF page">Upload page (image/PDF)</button>
-        <input type="file" id="pageFile" accept="image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" style="display:none">
+        <button class="btn ghost sm" id="pageBtn" title="Take the text from a photo, scan or PDF page">Upload pages (images/PDF)</button>
+        <input type="file" id="pageFile" multiple accept="image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" style="display:none">
         <button class="btn ghost sm" id="sample">Sample text</button>
         <button class="btn ghost sm" id="clear">Clear</button>
         <button class="btn" id="gen">Generate speech</button></div>
@@ -237,16 +237,20 @@ $$('.nav').forEach(b=>b.onclick=()=>show(b.dataset.v));$('#cur').onclick=()=>sho
 const DB=new Promise((res,rej)=>{try{const r=indexedDB.open('voicestudio',1);r.onupgradeneeded=()=>r.result.createObjectStore('h',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
 const dbx=async(mode,f)=>{try{const d=await DB;return await new Promise((res,rej)=>{const t=d.transaction('h',mode);const q=f(t.objectStore('h'));t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)})}catch(e){return []}};
 /* page -> text */
-async function extractPage(file,target,btn){
-  if(!file)return;const old=btn.textContent;btn.disabled=true;btn.innerHTML='<span class="spin"></span>Reading page…';
-  try{const fd=new FormData();fd.append('file',file);const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd});const d=await r.json();
-    if(!r.ok)throw new Error(d.error||'Could not read the page');
-    target.value=(target.value.trim()?target.value.trim()+'\n\n':'')+d.text;target.dispatchEvent(new Event('input'));toast('Text extracted')}
-  catch(e){toast(e.message,1)}
-  btn.disabled=false;btn.textContent=old;
+async function extractPage(files,target,btn){
+  files=[...(files||[])];if(!files.length)return;const old=btn.textContent;btn.disabled=true;
+  const out=[];let bad=0;
+  for(let i=0;i<files.length;i++){
+    btn.innerHTML=`<span class="spin"></span>Reading ${i+1} of ${files.length}…`;
+    try{const fd=new FormData();fd.append('file',files[i]);const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd});const d=await r.json();
+      if(!r.ok)throw new Error(d.error||'Could not read the page');out.push(d.text)}
+    catch(e){bad++;out.push(`[Could not read ${files[i].name}: ${e.message}]`);toast(`${files[i].name}: ${e.message}`,1)}
+    target.value=((target.dataset.base||'')+out.join('\n\n')).trim();target.dispatchEvent(new Event('input'));
+  }
+  btn.disabled=false;btn.textContent=old;toast(bad?`Done, ${bad} of ${files.length} failed`:`Text extracted from ${files.length} file${files.length>1?'s':''}`,bad?1:0);
 }
 $('#pageBtn').onclick=()=>$('#pageFile').click();
-$('#pageFile').onchange=e=>{extractPage(e.target.files[0],$('#text'),$('#pageBtn'));e.target.value=''};
+$('#pageFile').onchange=e=>{const t=$('#text');t.dataset.base=t.value.trim()?t.value.trim()+'\n\n':'';extractPage(e.target.files,t,$('#pageBtn'));e.target.value=''};
 /* downloads */
 const safeName=n=>String(n||'audio').replace(/[\\/:*?"<>|]+/g,'_').trim().slice(0,80)||'audio';
 async function saveUrl(url,name){
@@ -525,10 +529,10 @@ function openTool(k){
   });
   if(T.chips){const r=document.createElement('div');r.className='row';r.style.marginTop='10px';T.chips.forEach(c=>{const b=document.createElement('button');b.className='chip';b.textContent=c;b.onclick=()=>{f.querySelector('[data-k=prompt]').value=c};r.appendChild(b)});f.appendChild(r)}
   if(T.voice){const r=document.createElement('div');r.innerHTML=`<div class="lab">Voice</div><div class="row"><b id="tVoice">—</b><button class="btn ghost sm" id="tVoiceBtn">Change voice</button></div>`;f.appendChild(r);r.querySelector('#tVoiceBtn').onclick=()=>show('lib')}
-  if(k==='audiobook'){const pr=document.createElement('div');pr.className='row';pr.style.marginTop='10px';pr.innerHTML='<button class="btn ghost sm" id="tPage">Upload page (image/PDF)</button><input type="file" id="tPageFile" accept="image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" style="display:none"><span class="mut" style="font-size:12px">Takes the text from a photo, scan or PDF, in reading order</span>';
+  if(k==='audiobook'){const pr=document.createElement('div');pr.className='row';pr.style.marginTop='10px';pr.innerHTML='<button class="btn ghost sm" id="tPage">Upload pages (images/PDF)</button><input type="file" id="tPageFile" multiple accept="image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" style="display:none"><span class="mut" style="font-size:12px">Takes the text from a photo, scan or PDF, in reading order</span>';
     const ta=f.querySelector('[data-k=text]');ta.parentElement.appendChild(pr);
     pr.querySelector('#tPage').onclick=()=>pr.querySelector('#tPageFile').click();
-    pr.querySelector('#tPageFile').onchange=e=>{extractPage(e.target.files[0],ta,pr.querySelector('#tPage'));e.target.value=''}}
+    pr.querySelector('#tPageFile').onchange=e=>{ta.dataset.base=ta.value.trim()?ta.value.trim()+'\n\n':'';extractPage(e.target.files,ta,pr.querySelector('#tPage'));e.target.value=''}}
   const g=document.createElement('div');g.className='row';g.style.marginTop='20px';g.innerHTML=`<button class="btn" id="tGo">${esc(T.go)}</button>`;f.appendChild(g);
   g.querySelector('#tGo').onclick=startTool;
   tVoiceShow();

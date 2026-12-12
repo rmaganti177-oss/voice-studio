@@ -4,3 +4,4 @@ gunicorn
 imageio-ffmpeg
 pillow
 numpy
+pypdf

@@ -6,6 +6,7 @@ Routes: POST /api/tools/<kind> (multipart: params JSON + optional file),
 GET /api/tools/job/<id>, GET /api/tools/job/<id>/file/<n>, DELETE /api/tools/job/<id>
 """
 import base64
+import io
 import json
 import math
 import os
@@ -1096,30 +1097,52 @@ def init(app, main):
 
     @app.post("/api/tools/extract-text")
     def t_extract():
-        """Read the text from a photo / scan / PDF page in correct reading order (columns handled)."""
+        """Read the text from photos / scans / PDF pages in correct reading order (columns handled)."""
         up = request.files.get("file")
         if not up or not up.filename:
             return jsonify({"error": "Choose an image or PDF first."}), 400
-        nm = up.filename.lower()
-        mt = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "pdf": "application/pdf"}.get(nm.rsplit(".", 1)[-1])
+        ext = up.filename.lower().rsplit(".", 1)[-1]
+        mt = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "pdf": "application/pdf"}.get(ext)
         if not mt:
             return jsonify({"error": "Please use a PNG, JPG, WEBP image or a PDF."}), 400
         data = up.read()
-        if len(data) > 18 * 1024 * 1024:
-            return jsonify({"error": "File is too big (limit 18 MB)."}), 400
+        if len(data) > 30 * 1024 * 1024:
+            return jsonify({"error": "File is too big (limit 30 MB)."}), 400
+        prompt = (
+            "Extract ALL the text from this page exactly as printed, in the correct natural reading order. "
+            "If the page has two or more columns, write the whole first (left) column from top to bottom, then the next column. "
+            "Keep each heading on its own line. Join the lines of a paragraph into one paragraph, and separate paragraphs with a blank line. "
+            "Fix obvious scan or print errors only when you are sure. Do not translate, summarise or add comments. "
+            "Ignore page numbers, watermarks and repeated headers. If there are several pages, give them in page order. Return only the text.")
+
+        def read_part(raw, mime):
+            return gem_text([{"inline_data": {"mime_type": mime, "data": base64.b64encode(raw).decode()}}, {"text": prompt}],
+                            json_mode=False, timeout=150)
         try:
             need_gemini()
-            prompt = (
-                "Extract ALL the text from this page exactly as printed, in the correct natural reading order. "
-                "If the page has two or more columns, write the whole first (left) column from top to bottom, then the next column. "
-                "Keep each heading on its own line. Join the lines of a paragraph into one paragraph, and separate paragraphs with a blank line. "
-                "Fix obvious scan or print errors only when you are sure. Do not translate, summarise or add comments. "
-                "Ignore page numbers, watermarks and repeated headers. Return only the text.")
-            txt = gem_text([{"inline_data": {"mime_type": mt, "data": base64.b64encode(data).decode()}}, {"text": prompt}],
-                           json_mode=False, timeout=120)
+            if mt != "application/pdf":
+                return jsonify({"text": read_part(data, mt), "pages": 1})
+            from pypdf import PdfReader, PdfWriter
+            from concurrent.futures import ThreadPoolExecutor
+            rd = PdfReader(io.BytesIO(data))
+            n = len(rd.pages)
+            if n > 60:
+                return jsonify({"error": "That PDF has more than 60 pages. Please split it."}), 400
+            parts = []
+            for i in range(0, n, 4):
+                w = PdfWriter()
+                for pg in rd.pages[i:i + 4]:
+                    w.add_page(pg)
+                buf = io.BytesIO()
+                w.write(buf)
+                parts.append(buf.getvalue())
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                texts = list(ex.map(lambda raw: read_part(raw, "application/pdf"), parts))
+            return jsonify({"text": "\n\n".join(t.strip() for t in texts), "pages": n})
+        except ImportError:
+            return jsonify({"error": "PDF support is not installed on the server. Use page images instead."}), 500
         except Exception as e:
             return jsonify({"error": str(e)[:500]}), 500
-        return jsonify({"text": txt})
 
     @app.post("/api/tools/<kind>")
     def t_start(kind):
