@@ -72,6 +72,13 @@ input[type=text]:focus,select:focus{border-color:#999}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid #fff6;border-top-color:#fff;border-radius:50%;animation:s .7s linear infinite;vertical-align:-2px;margin-right:8px}
 @keyframes s{to{transform:rotate(360deg)}}
 @media(max-width:1000px){.right{display:none}aside{width:70px}.nav span,.brand b,.foot{display:none}}
+.pstrip{display:flex;gap:8px;flex-wrap:wrap;padding:0 0 8px}.pstrip:empty{display:none}
+.pthumb{position:relative;width:64px;height:84px;border:1px solid var(--line,#e5e5e5);border-radius:8px;overflow:hidden;background:#f4f4f4}
+.pthumb img{width:100%;height:100%;object-fit:cover}.pthumb .pdf{display:grid;place-items:center;height:100%;font-weight:600;color:#666}
+.pthumb .pn{position:absolute;left:3px;top:3px;background:#000a;color:#fff;border-radius:4px;font-size:11px;padding:0 5px}
+.pthumb .ps{position:absolute;right:3px;bottom:3px;background:#fffd;border-radius:4px;font-size:12px;padding:0 5px}
+.pthumb.busy{outline:2px solid #888}.pthumb.bad{outline:2px solid #b42318}
+body.dropping::after{content:"Drop pages here to read their text";position:fixed;inset:0;display:grid;place-items:center;font-size:22px;font-weight:600;background:#ffffffd9;border:3px dashed #888;z-index:99;pointer-events:none}
 </style></head><body>
 <aside>
   <div class="brand"><div class="logo"><i style="height:8px"></i><i style="height:16px"></i><i style="height:11px"></i><i style="height:20px"></i><i style="height:7px"></i></div><b>Voice Studio</b></div>
@@ -97,7 +104,8 @@ input[type=text]:focus,select:focus{border-color:#999}
   <div class="col">
     <h1>Text to Speech</h1>
     <div class="card">
-      <textarea id="text" placeholder="Start typing here or paste any text you want to turn into lifelike speech…"></textarea>
+      <div id="pgStrip" class="pstrip"></div>
+      <textarea id="text" placeholder="Type or paste text here, or drop / paste page images or a PDF to read their text…"></textarea>
       <div class="cbar"><span class="mut" id="count">0 characters</span><span class="sp"></span>
         <button class="btn ghost sm" id="pageBtn" title="Take the text from a photo, scan or PDF page">Upload pages (images/PDF)</button>
         <input type="file" id="pageFile" multiple accept="image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" style="display:none">
@@ -237,20 +245,41 @@ $$('.nav').forEach(b=>b.onclick=()=>show(b.dataset.v));$('#cur').onclick=()=>sho
 const DB=new Promise((res,rej)=>{try{const r=indexedDB.open('voicestudio',1);r.onupgradeneeded=()=>r.result.createObjectStore('h',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
 const dbx=async(mode,f)=>{try{const d=await DB;return await new Promise((res,rej)=>{const t=d.transaction('h',mode);const q=f(t.objectStore('h'));t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)})}catch(e){return []}};
 /* page -> text */
-async function extractPage(files,target,btn){
-  files=[...(files||[])];if(!files.length)return;const old=btn.textContent;btn.disabled=true;
+let pgBusy=false;
+const isPageFile=f=>/^image\/(png|jpe?g|webp)$/.test(f.type)||/\.(png|jpe?g|webp|pdf)$/i.test(f.name||'');
+function pageCtx(){
+  if($('#v-tts').classList.contains('on'))return{ta:$('#text'),btn:$('#pageBtn'),strip:$('#pgStrip')};
+  if(tKind==='audiobook'&&$('#v-tool').classList.contains('on')){const ta=$('#tForm [data-k=text]');if(ta)return{ta,btn:$('#tPage'),strip:$('#tStrip')}}
+  return null;
+}
+async function extractPage(files,ctx){
+  files=[...(files||[])].filter(isPageFile);if(!files.length){toast('Use PNG, JPG, WEBP images or a PDF',1);return}
+  if(pgBusy){toast('Still reading the previous pages, please wait',1);return}
+  const {ta,btn,strip}=ctx;pgBusy=true;const old=btn.textContent;btn.disabled=true;
+  ta.dataset.base=ta.value.trim()?ta.value.trim()+'\n\n':'';
+  const thumbs=files.map((f,i)=>{const d=document.createElement('div');d.className='pthumb';
+    d.innerHTML=(f.type.startsWith('image/')?`<img src="${URL.createObjectURL(f)}">`:'<div class="pdf">PDF</div>')+`<span class="pn">${i+1}</span><span class="ps">…</span>`;
+    strip.appendChild(d);return d});
   const out=[];let bad=0;
   for(let i=0;i<files.length;i++){
-    btn.innerHTML=`<span class="spin"></span>Reading ${i+1} of ${files.length}…`;
+    btn.innerHTML=`<span class="spin"></span>Reading ${i+1} of ${files.length}…`;thumbs[i].classList.add('busy');
     try{const fd=new FormData();fd.append('file',files[i]);const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd});const d=await r.json();
-      if(!r.ok)throw new Error(d.error||'Could not read the page');out.push(d.text)}
-    catch(e){bad++;out.push(`[Could not read ${files[i].name}: ${e.message}]`);toast(`${files[i].name}: ${e.message}`,1)}
-    target.value=((target.dataset.base||'')+out.join('\n\n')).trim();target.dispatchEvent(new Event('input'));
+      if(!r.ok)throw new Error(d.error||'Could not read the page');out.push(d.text);thumbs[i].querySelector('.ps').textContent='✓'}
+    catch(e){bad++;out.push(`[Could not read ${files[i].name}: ${e.message}]`);thumbs[i].querySelector('.ps').textContent='✗';thumbs[i].classList.add('bad');toast(`${files[i].name}: ${e.message}`,1)}
+    thumbs[i].classList.remove('busy');
+    ta.value=(ta.dataset.base+out.join('\n\n')).trim();ta.dispatchEvent(new Event('input'));
   }
-  btn.disabled=false;btn.textContent=old;toast(bad?`Done, ${bad} of ${files.length} failed`:`Text extracted from ${files.length} file${files.length>1?'s':''}`,bad?1:0);
+  pgBusy=false;btn.disabled=false;btn.textContent=old;
+  toast(bad?`Done, ${bad} of ${files.length} failed`:`Text extracted from ${files.length} file${files.length>1?'s':''}`,bad?1:0);
 }
 $('#pageBtn').onclick=()=>$('#pageFile').click();
-$('#pageFile').onchange=e=>{const t=$('#text');t.dataset.base=t.value.trim()?t.value.trim()+'\n\n':'';extractPage(e.target.files,t,$('#pageBtn'));e.target.value=''};
+$('#pageFile').onchange=e=>{extractPage(e.target.files,pageCtx());e.target.value=''};
+/* drag & drop and paste pages */
+['dragenter','dragover'].forEach(ev=>document.addEventListener(ev,e=>{if(pageCtx()&&[...(e.dataTransfer?.types||[])].includes('Files')){e.preventDefault();document.body.classList.add('dropping')}}));
+['dragleave','drop'].forEach(ev=>document.addEventListener(ev,e=>{if(ev==='drop'||e.target===document.documentElement||!e.relatedTarget)document.body.classList.remove('dropping')}));
+document.addEventListener('drop',e=>{const c=pageCtx();if(!c||!e.dataTransfer?.files?.length)return;e.preventDefault();extractPage(e.dataTransfer.files,c)});
+document.addEventListener('paste',e=>{const c=pageCtx();if(!c)return;const fs=[...(e.clipboardData?.files||[])].filter(isPageFile);if(!fs.length)return;e.preventDefault();
+  fs.forEach((f,i)=>{if(!f.name||f.name==='image.png')Object.defineProperty(f,'name',{value:`pasted-${i+1}.png`})});extractPage(fs,c)});
 /* downloads */
 const safeName=n=>String(n||'audio').replace(/[\\/:*?"<>|]+/g,'_').trim().slice(0,80)||'audio';
 async function saveUrl(url,name){
@@ -329,7 +358,7 @@ $('#gen').onclick=generate;
 $('#text').addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter')generate()});
 $('#text').oninput=()=>$('#count').textContent=$('#text').value.length.toLocaleString()+' characters';
 $('#sample').onclick=()=>{if(cur){$('#text').value=sample(cur);$('#text').oninput()}};
-$('#clear').onclick=()=>{$('#text').value='';$('#text').oninput()};
+$('#clear').onclick=()=>{$('#text').value='';$('#text').oninput();$('#pgStrip').innerHTML=''};
 const fmt={rate:v=>v==0?'Normal':(v>0?'+':'')+v+'%',pitch:v=>v+' Hz',vol:v=>v+'%',stab:v=>(+v).toFixed(2),sim:v=>(+v).toFixed(2)};
 const out={rate:'#rv',pitch:'#pv',vol:'#vv',stab:'#sv',sim:'#siv'};
 Object.keys(out).forEach(k=>$('#'+k).oninput=()=>$(out[k]).textContent=fmt[k]($('#'+k).value));
@@ -530,9 +559,9 @@ function openTool(k){
   if(T.chips){const r=document.createElement('div');r.className='row';r.style.marginTop='10px';T.chips.forEach(c=>{const b=document.createElement('button');b.className='chip';b.textContent=c;b.onclick=()=>{f.querySelector('[data-k=prompt]').value=c};r.appendChild(b)});f.appendChild(r)}
   if(T.voice){const r=document.createElement('div');r.innerHTML=`<div class="lab">Voice</div><div class="row"><b id="tVoice">—</b><button class="btn ghost sm" id="tVoiceBtn">Change voice</button></div>`;f.appendChild(r);r.querySelector('#tVoiceBtn').onclick=()=>show('lib')}
   if(k==='audiobook'){const pr=document.createElement('div');pr.className='row';pr.style.marginTop='10px';pr.innerHTML='<button class="btn ghost sm" id="tPage">Upload pages (images/PDF)</button><input type="file" id="tPageFile" multiple accept="image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" style="display:none"><span class="mut" style="font-size:12px">Takes the text from a photo, scan or PDF, in reading order</span>';
-    const ta=f.querySelector('[data-k=text]');ta.parentElement.appendChild(pr);
+    const ta=f.querySelector('[data-k=text]');const sp=document.createElement('div');sp.id='tStrip';sp.className='pstrip';ta.parentElement.insertBefore(sp,ta);ta.parentElement.appendChild(pr);
     pr.querySelector('#tPage').onclick=()=>pr.querySelector('#tPageFile').click();
-    pr.querySelector('#tPageFile').onchange=e=>{ta.dataset.base=ta.value.trim()?ta.value.trim()+'\n\n':'';extractPage(e.target.files,ta,pr.querySelector('#tPage'));e.target.value=''}}
+    pr.querySelector('#tPageFile').onchange=e=>{extractPage(e.target.files,pageCtx());e.target.value=''}}
   const g=document.createElement('div');g.className='row';g.style.marginTop='20px';g.innerHTML=`<button class="btn" id="tGo">${esc(T.go)}</button>`;f.appendChild(g);
   g.querySelector('#tGo').onclick=startTool;
   tVoiceShow();
