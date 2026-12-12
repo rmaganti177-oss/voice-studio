@@ -139,11 +139,14 @@ def discover_models():
 BUSY = ("API 503", "API 500", "API 502", "API 504", "API 429", "timed out", "Connection reset", "Remote end closed")
 
 
-def gem_text(parts, json_mode=True, timeout=170):
+def gem_text(parts, json_mode=True, timeout=170, fast=False):
     """One Gemini text call with retries and model fallbacks (Gemini often answers 503 'high demand')."""
     body = {"contents": [{"parts": parts}], "generationConfig": {"temperature": 0.2}}
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
+    if fast:  # reading printed text needs no reasoning: skip "thinking" for speed
+        body["generationConfig"]["temperature"] = 0
+        body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
     models = [_good_model[0]] if _good_model[0] else []
     models += [m for m in discover_models()[:4] + [V.TEXT_MODEL] + TEXT_FALLBACKS if m not in models]
     last = None
@@ -163,6 +166,9 @@ def gem_text(parts, json_mode=True, timeout=170):
             except Exception as e:
                 s = str(e)
                 last = e
+                if fast and "thinking" in s.lower() and "thinkingConfig" in body["generationConfig"]:
+                    body["generationConfig"].pop("thinkingConfig", None)  # this model does not accept it
+                    continue
                 if "API 401" in s or "API 403" in s or "limit: 0" in s:
                     raise
                 if "API 404" in s or "API 400" in s and "model" in s.lower():
@@ -1163,7 +1169,7 @@ def init(app, main):
 
         def read_part(raw, mime):
             return tidy(gem_text([{"inline_data": {"mime_type": mime, "data": base64.b64encode(raw).decode()}}, {"text": prompt}],
-                                 json_mode=False, timeout=150))
+                                 json_mode=False, timeout=120, fast=True))
         try:
             need_gemini()
             if mt != "application/pdf":
@@ -1182,7 +1188,7 @@ def init(app, main):
                 buf = io.BytesIO()
                 w.write(buf)
                 parts.append(buf.getvalue())
-            with ThreadPoolExecutor(max_workers=3) as ex:
+            with ThreadPoolExecutor(max_workers=4) as ex:
                 texts = list(ex.map(lambda raw: read_part(raw, "application/pdf"), parts))
             return jsonify({"text": "\n\n".join(t.strip() for t in texts), "pages": n})
         except ImportError:

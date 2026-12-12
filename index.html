@@ -338,6 +338,17 @@ function pgRemove(it){
   ta.value=(ta.dataset.base+ta._res.filter(x=>x!==null).join('\n\n')).trim();ta.dispatchEvent(new Event('input'));
   if(!pgRun){pgProg(ctx,'',0);if(!ctx.strip.children.length)ta._res=[]}
 }
+async function pgShrink(f){
+  /* big phone photos upload and read slowly: shrink to 2200px (still sharp for small print) */
+  if(!/^image\/(png|jpeg|webp)$/.test(f.type)||f.size<350*1024)return f;
+  try{
+    const bm=await createImageBitmap(f);const m=Math.max(bm.width,bm.height);if(m<=2200&&f.size<1.5*1024*1024){bm.close&&bm.close();return f}
+    const s=Math.min(1,2200/m),c=document.createElement('canvas');c.width=Math.round(bm.width*s);c.height=Math.round(bm.height*s);
+    const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(bm,0,0,c.width,c.height);bm.close&&bm.close();
+    const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.9));
+    return b&&b.size<f.size?new File([b],f.name.replace(/\.\w+$/,'')+'.jpg',{type:'image/jpeg'}):f;
+  }catch(e){return f}
+}
 async function pgOne(it){
   if(it.state==='removed')return;
   it.state='running';
@@ -345,7 +356,7 @@ async function pgOne(it){
   let ok=false,msg='';
   for(let a=0;a<3&&!ok;a++){
     if(a){await new Promise(r=>setTimeout(r,4000*a));if(it.removed)return}
-    try{const fd=new FormData();fd.append('file',f);const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd,signal:it.ac.signal});const j=await r.json();
+    try{const fd=new FormData();fd.append('file',await pgShrink(f));const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd,signal:it.ac.signal});const j=await r.json();
       if(!r.ok)throw new Error(j.error||'Could not read the page');ta._res[slot]=j.text;ok=true}
     catch(e){if(it.removed)return;msg=e.message}
   }
@@ -363,12 +374,12 @@ async function pgLoop(){
     const pct=pgTotal?Math.round(pgDone/pgTotal*100):0;
     const avg=pgDurs.length?pgDurs.reduce((a,b)=>a+b,0)/pgDurs.length:0;
     const left=pgTotal-pgDone;
-    const eta=avg?`about ${fmtT(left*avg/2)} left`:'calculating time…';
+    const eta=avg?`about ${fmtT(left*avg/4)} left`:'calculating time…';
     ctxs.forEach(c=>{pgProg(c,`Reading page ${Math.min(pgDone+1,pgTotal)} of ${pgTotal} · ${pct}% · ${eta}`,pct);c.btn.disabled=true;c.btn.dataset.old=c.btn.dataset.old||c.btn.textContent;c.btn.innerHTML=`<span class="spin"></span>${pct}%`});
   };
   const iv=setInterval(tick,1000);
   const worker=async()=>{while(pgQ.length){const it=pgQ.shift();ctxs.add(it.ctx);tick();await pgOne(it);tick()}};
-  await Promise.all([worker(),worker()]);
+  await Promise.all([worker(),worker(),worker(),worker()]);
   clearInterval(iv);
   ctxs.forEach(c=>{pgProg(c,`Done: ${pgTotal} page${pgTotal>1?'s':''} in ${fmtT((Date.now()-pgT0)/1000)}`,100);c.btn.disabled=false;c.btn.textContent=c.btn.dataset.old||'Upload pages';delete c.btn.dataset.old});
   pgRun=false;
