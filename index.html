@@ -368,27 +368,193 @@ async function boCanvas(src){
   const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.imageSmoothingQuality='high';x.drawImage(bm||src,0,0,c.width,c.height);bm&&bm.close&&bm.close();
   return c;
 }
-function boSegments(c){
-  /* find the empty strip between two text columns and cut the page into reading-order pieces */
-  const W=c.width,H=c.height,d=c.getContext('2d').getImageData(0,0,W,H).data;
-  let sum=0;const g=new Uint8Array(W*H);
+function boDeskew(c){
+  /* scanned pages are often tilted a little: find the tilt that makes text rows sharpest and straighten the page */
+  try{
+    const sc=Math.min(1,600/Math.max(c.width,c.height)),w=Math.round(c.width*sc),hh=Math.round(c.height*sc);
+    const k=document.createElement('canvas');k.width=w;k.height=hh;const q=k.getContext('2d');q.fillStyle='#fff';q.fillRect(0,0,w,hh);q.drawImage(c,0,0,w,hh);
+    const d=q.getImageData(0,0,w,hh).data;let sum=0;const g=new Uint8Array(w*hh);
+    for(let i=0,p=0;i<g.length;i++,p+=4){g[i]=(d[p]*0.299+d[p+1]*0.587+d[p+2]*0.114)|0;sum+=g[i]}
+    const thr=sum/g.length-40,xs=[],ys=[];
+    for(let y=0;y<hh;y++)for(let x=0;x<w;x++)if(g[y*w+x]<thr){xs.push(x-w/2);ys.push(y-hh/2)}
+    if(xs.length<300)return c;
+    const step=Math.max(1,Math.floor(xs.length/30000));let best=0,bs=-1;
+    for(let a=-30;a<=30;a++){
+      const th=a*0.1*Math.PI/180,cs=Math.cos(th),sn=Math.sin(th),bins=new Int32Array(hh*2+4);
+      for(let i=0;i<xs.length;i+=step){const yy=Math.round(ys[i]*cs-xs[i]*sn+hh);if(yy>=0&&yy<bins.length)bins[yy]++}
+      let s=0;for(let i=0;i<bins.length;i++)s+=bins[i]*bins[i];
+      if(s>bs){bs=s;best=a*0.1}
+    }
+    if(Math.abs(best)<0.15)return c;
+    const th=-best*Math.PI/180,o=document.createElement('canvas');o.width=c.width;o.height=c.height;
+    const x=o.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,o.width,o.height);x.translate(o.width/2,o.height/2);x.rotate(th);x.drawImage(c,-c.width/2,-c.height/2);
+    return o;
+  }catch(e){return c}
+}
+/* ---- page layout: tables, columns, reading order ---- */
+function boPrep(c){
+  const W=c.width,H=c.height,d=c.getContext('2d').getImageData(0,0,W,H).data,g=new Uint8Array(W*H);let sum=0;
   for(let i=0,p=0;i<g.length;i++,p+=4){const v=(d[p]*0.299+d[p+1]*0.587+d[p+2]*0.114)|0;g[i]=v;sum+=v}
-  const thr=sum/g.length-40,col=new Int32Array(W);
-  for(let y=0;y<H;y++){const o=y*W;for(let x=0;x<W;x++)if(g[o+x]<thr)col[x]++}
-  const lo=Math.floor(0.28*W),hi=Math.floor(0.72*W);let best=[0,0],s=-1;
-  for(let x=lo;x<=hi;x++){const ok=x<hi&&col[x]<=0.06*H;if(ok){if(s<0)s=x}else if(s>=0){if(x-s>best[1]-best[0])best=[s,x];s=-1}}
-  if(best[1]-best[0]<Math.max(8,0.012*W))return [c];
-  const [gx0,gx1]=best,gc=(gx0+gx1)>>1,minrun=Math.max(12,Math.floor(0.03*H)),runs=[];
-  let y=0;
-  while(y<H){let clear=true;for(let x=gx0;x<gx1;x++)if(g[y*W+x]<thr){clear=false;break}
-    if(clear){const s0=y;while(y<H){let cl=true;for(let x=gx0;x<gx1;x++)if(g[y*W+x]<thr){cl=false;break}if(!cl)break;y++}if(y-s0>=minrun)runs.push([s0,y])}else y++}
-  if(!runs.length)return [c];
+  return {g,W,H,thr:sum/g.length-40};
+}
+function boTables(P){
+  /* bordered tables: long horizontal rules that share the same left/right edge and have vertical rules inside */
+  const {g,W,H,thr}=P,minL=Math.floor(0.26*W),raw=[];
+  for(let y=0;y<H;y++){
+    let s=-1,last=-10,bl=0,bs=0;const o=y*W;
+    for(let x=0;x<W;x++){if(g[o+x]<thr){if(s<0||x-last>9)s=x;last=x;const L=last-s+1;if(L>bl){bl=L;bs=s}}}
+    if(bl>=minL)raw.push({y,x0:bs,x1:bs+bl});
+  }
+  const lines=[];
+  for(const r of raw){const l=lines[lines.length-1];
+    if(l&&r.y-l.ye<=2&&Math.abs(r.x0-l.x0)<0.03*W&&Math.abs(r.x1-l.x1)<0.03*W){l.ye=r.y;l.x0=Math.min(l.x0,r.x0);l.x1=Math.max(l.x1,r.x1)}
+    else lines.push({ys:r.y,ye:r.y,x0:r.x0,x1:r.x1})}
+  lines.forEach(l=>l.y=(l.ys+l.ye)/2);
+  const used=new Set(),tables=[];
+  for(let i=0;i<lines.length;i++){
+    if(used.has(i))continue;const grp=[i];
+    for(let j=i+1;j<lines.length;j++){const a=lines[grp[grp.length-1]],b=lines[j];
+      if(Math.abs(a.x0-b.x0)<0.04*W&&Math.abs(a.x1-b.x1)<0.04*W&&b.y-a.y<=0.45*H)grp.push(j);else if(b.y-a.y>0.45*H)break}
+    if(grp.length<3)continue;
+    const ls=grp.map(k=>lines[k]),x0=Math.min(...ls.map(l=>l.x0));let x1=Math.max(...ls.map(l=>l.x1)),y0=ls[0].y,y1=ls[ls.length-1].y,th=y1-y0;
+    // vertical rules inside the frame
+    const vl=[];let cur=null;
+    for(let x=x0+2;x<=x1-2;x++){
+      let s=-1,last=-10,bl=0,bs=0;
+      for(let y=Math.floor(y0);y<=y1;y++){if(g[y*W+x]<thr){if(s<0||y-last>3)s=y;last=y;const L=last-s+1;if(L>bl){bl=L;bs=s}}}
+      if(bl>=0.3*th){if(cur&&x-cur.xe<=3){cur.xe=x;if(bl>cur.len){cur.len=bl;cur.ys=bs;cur.ye2=bs+bl}}else{cur={xs:x,xe:x,len:bl,ys:bs,ye2:bs+bl};vl.push(cur)}}
+    }
+    {/* the rules may be broken by scan noise: look for a right border further out */
+      let bx=-1,bf=0;const lim=Math.min(W-2,Math.floor(x1+0.22*W));
+      for(let x=x1+3;x<=lim;x++){let c=0;for(let y=Math.floor(y0);y<=y1;y++)if(g[y*W+x]<thr)c++;const f=c/th;if(f>bf){bf=f;bx=x}}
+      if(bf>=0.6&&bx>0){/* take the strongest column of that rule */x1=bx;}
+    }
+    let hys=ls.map(l=>l.y),yEnd=y1;
+    {/* rules lower down may be broken by scan noise: keep following rows that are mostly ink across the full table width */
+      const lim=Math.min(H-2,Math.floor(y1+0.4*H));let cl=[];
+      for(let y=Math.floor(y1)+6;y<=lim;y++){let c=0;for(let x=Math.floor(x0);x<=x1;x++)if(g[y*W+x]<thr+8)c++;
+        if(c/(x1-x0)>=0.72){if(cl.length&&y-cl[cl.length-1][1]<=2)cl[cl.length-1][1]=y;else cl.push([y,y])}}
+      cl=cl.map(a=>(a[0]+a[1])/2);
+      if(cl.length&&cl.length<=6){/* only accept if the verticals continue down to it */
+        const okv=cl.filter(yy=>{let hit=0;for(let x=Math.floor(x0)+2;x<x1-2;x++){}return true});
+        for(const yy of cl)hys.push(yy);yEnd=cl[cl.length-1];
+      }
+    }
+    const inner=vl.filter(v=>{const xm=(v.xs+v.xe)/2;return xm>x0+0.04*(x1-x0)&&xm<x1-0.04*(x1-x0)});
+    if(!inner.length||inner.length>5)continue;   /* diagrams make many short lines; real tables have few column rules */
+    grp.forEach(k=>used.add(k));
+    tables.push({x0,x1,y0,y1:yEnd,hy:hys,vl:inner.map(v=>({x:(v.xs+v.xe)/2,ys:v.ys,ye:Math.max(v.ye2,yEnd)}))});
+  }
+  return tables;
+}
+function boGutter(P,r,noBands){
+  const {g,W,thr}=P,w=r.x1-r.x0,h=r.y1-r.y0;if(w<200||h<120)return null;
+  const col=new Int32Array(w);
+  for(let y=r.y0;y<r.y1;y++){const o=y*W;for(let x=0;x<w;x++)if(g[o+r.x0+x]<thr)col[x]++}
+  const lo=Math.floor(0.28*w),hi=Math.floor(0.72*w);let best=[0,0],s=-1;
+  for(let x=lo;x<=hi;x++){const ok=x<hi&&col[x]<=0.06*h;if(ok){if(s<0)s=x}else if(s>=0){if(x-s>best[1]-best[0])best=[s,x];s=-1}}
+  if(best[1]-best[0]<Math.max(8,0.012*w))return null;
+  const gx0=r.x0+best[0],gx1=r.x0+best[1],q=Math.floor((gx1-gx0)/4),a=gx0+q,b=gx1-q,gc=(gx0+gx1)>>1;
+  const ink=new Uint8Array(h);
+  for(let y=0;y<h;y++){let n=0;const o=(r.y0+y)*W;for(let x=a;x<b;x++)if(g[o+x]<thr-10)n++;ink[y]=n>=3?1:0}
+  const gap=Math.max(8,Math.floor(0.006*P.H));  // close small holes so full-width lines stay one block
+  for(let y=0;y<h;){if(!ink[y]){let e=y;while(e<h&&!ink[e])e++;if(y>0&&e<h&&e-y<=gap)for(let k=y;k<e;k++)ink[k]=1;y=e}else y++}
+  const minrun=Math.max(30,Math.floor(0.025*P.H)),runs=[];
+  for(let y=0;y<h;){if(!ink[y]){let e=y;while(e<h&&!ink[e])e++;if(e-y>=minrun)runs.push([y,e]);y=e}else y++}
+  if(!runs.length)return null;
   const bands=[];let cur=0;
-  for(const [a,b] of runs){if(a-cur>6)bands.push([cur,a,false]);bands.push([a,b,true]);cur=b}
-  if(H-cur>6)bands.push([cur,H,false]);
-  const P=24,out=[],crop=(x0,y0,x1,y1)=>{const k=document.createElement('canvas');k.width=x1-x0+2*P;k.height=y1-y0+2*P;const q=k.getContext('2d');q.fillStyle='#fff';q.fillRect(0,0,k.width,k.height);q.drawImage(c,x0,y0,x1-x0,y1-y0,P,P,x1-x0,y1-y0);return k};
-  for(const [a,b,two] of bands){if(b-a<8)continue;if(two){out.push(crop(0,a,gc,b));out.push(crop(gc,a,W,b))}else out.push(crop(0,a,W,b))}
-  return out;
+  for(const [s0,e0] of runs){if(s0-cur>6)bands.push({y0:r.y0+cur,y1:r.y0+s0,two:false});bands.push({y0:r.y0+s0,y1:r.y0+e0,two:true});cur=e0}
+  if(h-cur>6)bands.push({y0:r.y0+cur,y1:r.y1,two:false});
+  return {gc,bands};
+}
+function boPieces(P,tables,r,top){
+  const tin=tables.filter(t=>t.x0>=r.x0-8&&t.x1<=r.x1+8&&t.y0>=r.y0-8&&t.y1<=r.y1+8).sort((a,b)=>a.y0-b.y0);
+  const sp=tin.find(t=>(t.x1-t.x0)>=0.8*(r.x1-r.x0));
+  const split=(t)=>[...boPieces(P,tables,{x0:r.x0,x1:r.x1,y0:r.y0,y1:Math.floor(t.y0)-3},false),{type:'table',t,r},
+                    ...boPieces(P,tables,{x0:r.x0,x1:r.x1,y0:Math.ceil(t.y1)+3,y1:r.y1},false)];
+  if(sp)return split(sp);
+  const gu=boGutter(P,r);
+  if(gu){
+    const out=[];
+    for(const b of gu.bands){
+      if(b.y1-b.y0<8)continue;
+      if(b.two){out.push(...boPieces(P,tables,{x0:r.x0,x1:gu.gc,y0:b.y0,y1:b.y1},false));out.push(...boPieces(P,tables,{x0:gu.gc,x1:r.x1,y0:b.y0,y1:b.y1},false))}
+      else out.push({type:'text',r:{x0:r.x0,x1:r.x1,y0:b.y0,y1:b.y1}});
+    }
+    return out;
+  }
+  if(tin.length)return split(tin[0]);
+  if(r.y1-r.y0<8||r.x1-r.x0<8)return [];
+  return [{type:'text',r}];
+}
+function boCrop(c,r,pad){
+  const k=document.createElement('canvas'),w=Math.max(8,Math.round(r.x1-r.x0)),h=Math.max(8,Math.round(r.y1-r.y0));k.width=w+2*pad;k.height=h+2*pad;
+  const q=k.getContext('2d');q.fillStyle='#fff';q.fillRect(0,0,k.width,k.height);q.drawImage(c,r.x0,r.y0,w,h,pad,pad,w,h);return k;
+}
+async function boTable(w,c,t){
+  const cf={n:0,s:0};
+  const ys=[];for(const y of t.hy){if(!ys.length||y-ys[ys.length-1]>6)ys.push(y)}
+  const rows=[];
+  for(let i=0;i<ys.length-1;i++){
+    const ya=ys[i],yb=ys[i+1];if(yb-ya<10)continue;
+    const xs=[t.x0];for(const v of t.vl){const ov=Math.min(v.ye,yb)-Math.max(v.ys,ya);if(ov>=0.6*(yb-ya))xs.push(v.x)}
+    xs.push(t.x1);
+    const cells=[];
+    for(let k=0;k<xs.length-1;k++){
+      if(xs[k+1]-xs[k]<14)continue;
+      const cv=boCrop(c,{x0:xs[k]+4,x1:xs[k+1]-4,y0:ya+4,y1:yb-4},20);
+      {const q=cv.getContext('2d'),im=q.getImageData(0,0,cv.width,cv.height),p=im.data;for(let i=0;i<p.length;i+=4){let v=(p[i]*0.299+p[i+1]*0.587+p[i+2]*0.114);v=v>175?255:Math.max(0,(v-60)*1.4);p[i]=p[i+1]=p[i+2]=v}q.putImageData(im,0,0)}
+      const dd=(await w.recognize(cv)).data;
+      const lk=(dd.lines||[]).filter(l=>(l.text||'').trim()&&l.confidence>=25);
+      for(const l of lk){cf.n+=l.text.length;cf.s+=l.text.length*l.confidence}
+      const ls=lk.map(l=>l.text.trim().replace(/\s+/g,' '));
+      cells.push(ls);
+    }
+    if(cells.some(x=>x.length))rows.push(cells);
+  }
+  if(!cf.n||cf.s/cf.n<68)throw new Error('lowconf');   /* not a real table (a figure or a box): read it as normal text instead */
+  const isList=ls=>ls.length>=3&&ls.every(l=>l.length<34&&!/[.:;]$/.test(l));
+  const flat=ls=>(isList(ls)?ls.join(', '):ls.join(' ').replace(/(\w)- (\w)/g,'$1$2')).trim();
+  const out=[],body=[];
+  for(const r of rows){const filled=r.filter(x=>x.length);
+    if(filled.length===1&&r.length>1&&!body.length&&filled[0].length<=2){out.push(flat(filled[0]));continue}
+    body.push(r)}
+  const clean=x=>x.replace(/[.\s]+$/,'');
+  if(body.length===1){
+    const r=body[0].filter(x=>x.length);
+    if(r.length>1&&r.every(x=>x.length>=3)){out.push(r.map(x=>`${clean(x[0])}: ${clean(flat(x.slice(1)))}`).join('. ')+'.')}
+    else out.push(clean(r.map(flat).join('. '))+'.');
+  }else if(body.length>1){
+    const hdr=body[0].map(flat);
+    for(const r of body.slice(1)){
+      const bits=r.map((x,i)=>{const v=clean(flat(x));return v?((hdr[i]&&r.length===hdr.length)?`${hdr[i]}: ${v}`:v):''}).filter(Boolean);
+      if(bits.length)out.push(bits.join('. ')+'.');
+    }
+  }
+  return out.join('\n\n');
+}
+async function boText1(w,c,r){
+  const seg=boCrop(c,r,24),dd=(await w.recognize(seg)).data;
+  let t=boTidy(boText(dd));
+  // a big decorative first letter (drop cap) is often missed: read it on its own
+  try{
+    const L=(dd.lines||[])[0];
+    if(L&&/^[a-z]/.test(L.text.trim())){
+      const lh=L.bbox.y1-L.bbox.y0,x1=L.bbox.x0-2;
+      if(x1>lh*0.6){
+        const reg={x0:Math.max(0,x1-lh*3),x1:x1,y0:L.bbox.y0-lh*0.4,y1:L.bbox.y0+lh*2.6};
+        const k=boCrop(seg,reg,16);const q=k.getContext('2d').getImageData(0,0,k.width,k.height).data;let ink=0;
+        for(let i=0;i<q.length;i+=4)if(q[i]<110)ink++;
+        if(ink>0.03*k.width*k.height){
+          await w.setParameters({tessedit_pageseg_mode:'10',tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ'});
+          const ch=((await w.recognize(k)).data.text||'').trim();
+          await w.setParameters({tessedit_pageseg_mode:'3',tessedit_char_whitelist:''});
+          if(/^[A-Z]$/.test(ch)){const lines=t.split('\n');const i=lines[0].indexOf(L.text.trim().split(' ')[0]);lines[0]=(i>=0&&i<6)?ch+lines[0].slice(i):ch+lines[0];t=lines.join('\n')}
+        }
+      }
+    }
+  }catch(e){}
+  return t;
 }
 function boText(data){
   /* keep only lines the reader is sure about; drops decoration, borders and cut-off line pieces */
@@ -404,12 +570,24 @@ function boText(data){
   return out.join('\n\n');
 }
 async function boReadCanvas(w,c,it){
-  const parts=[];
-  for(const seg of boSegments(c)){if(it.removed)return '';
-    const t=boTidy(boText((await w.recognize(seg)).data));if(t)parts.push(t)}
+  const P=boPrep(c);let tables=[];
+  try{tables=boTables(P)}catch(e){tables=[]}
+  const pieces=boPieces(P,tables,{x0:0,y0:0,x1:P.W,y1:P.H},true),parts=[];
+  for(const p of pieces){
+    if(it.removed)return '';
+    let t='';
+    try{t=p.type==='table'?await boTable(w,c,p.t):await boText1(w,c,p.r)}catch(e){t='';if(p.type==='table'){try{t=await boText1(w,c,{x0:p.r.x0,x1:p.r.x1,y0:p.t.y0,y1:p.t.y1})}catch(e2){t=''}}}
+    if(t&&t.trim())parts.push(t.trim());
+  }
   return parts.join('\n\n');
 }
 function boTidy(t){
+  t=String(t||'');
+  {/* a big drop-cap letter is often read later in the line: move it back to the front */
+    const m=t.match(/^\s*([a-z]{3,})/);
+    if(m){const head=t.slice(0,160),k=head.search(/\s[A-Z]\s/);
+      if(k>0){const L=head[k+1];t=L+t.slice(0,k)+t.slice(k+2)}}
+  }
   const BUL=/^\s*[•·●▪■◦]\s*|^\s*[*\-–—]\s+/,HEAD=/^(\d+(\.\d+)+\.?\s+\S|\d+\.\s+[A-Z][A-Z ]{3,}|chapter\s+\d|unit\s+\d)/i;
   const out=[];
   for(const para of String(t||'').replace(/\r/g,'').split(/\n\s*\n/)){
@@ -426,7 +604,14 @@ function boTidy(t){
       cur=out[out.length-1];
     }
   }
-  return out.join('\n\n').trim();
+  const res=[];
+  for(const p of out){
+    const prev=res[res.length-1];
+    if(prev&&/^[a-z(]/.test(p)&&!/[.!?:;"”)]$/.test(prev)&&!prev.startsWith('• '))res[res.length-1]=prev+' '+p;
+    else if(prev&&prev.length<70&&/\b(IN|OF|AND|THE|TO|FOR|ON|BY)$/.test(prev)&&p===p.toUpperCase())res[res.length-1]=prev+' '+p;
+    else res.push(p);
+  }
+  return res.join('\n\n').trim();
 }
 async function boReadFile(f,wi,it){
   const pool=await boPool();const w=pool[wi%pool.length];
@@ -442,11 +627,11 @@ async function boReadFile(f,wi,it){
       const c=document.createElement('canvas');c.width=Math.round(vp.width);c.height=Math.round(vp.height);
       const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
       await pg.render({canvasContext:x,viewport:vp}).promise;
-      parts.push(await boReadCanvas(w,c,it));
+      parts.push(await boReadCanvas(w,boDeskew(c),it));
     }
     return parts.join('\n\n');
   }
-  const c=await boCanvas(f);
+  const c=boDeskew(await boCanvas(f));
   return boReadCanvas(w,c,it);
 }
 async function pgOne(it,wi){
