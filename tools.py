@@ -367,8 +367,8 @@ def run_audiobook(job, p, src):
     text = (p.get("text") or "").strip()
     if not text:
         raise RuntimeError("Paste some text first.")
-    if len(text) > 80000:
-        raise RuntimeError("That is too long for one go (limit 80,000 characters). Split it into chapters.")
+    if len(text) > 600000:
+        raise RuntimeError("That is too long for one go (limit 600,000 characters).")
     voice = p.get("voice") or {}
     d = job["dir"]
     chunks = A.split_text(text, 1500)
