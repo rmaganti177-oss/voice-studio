@@ -204,13 +204,15 @@ body.dropping::after{content:"Drop pages here to read their text";position:fixed
 <!-- PAGE TO TEXT -->
 <section class="view" id="v-pages"><div class="col">
   <h1>Page to Text</h1>
-  <div class="mut" style="margin:-8px 0 16px;max-width:680px">Drop, paste or choose photos, scans or a PDF of your pages. I read all the text in the right order (columns too) and keep your page order. Then copy it, download it, or send it to Text to Speech or Audiobooks.</div>
+  <div class="mut" style="margin:-8px 0 16px;max-width:680px">Drop, paste or choose photos, scans or a PDF of your pages. The text is read in your own browser (free, no limits, no Gemini) and your page order is kept. Then copy it, download it, or send it to Text to Speech or Audiobooks. The first time, the reader downloads once (about 15 MB).</div>
   <div class="card step" style="max-width:820px">
     <div id="pgDrop" style="border:2px dashed #bbb;border-radius:14px;padding:26px;text-align:center;cursor:pointer">
       <div style="font-weight:600">Drop pages here, paste with Ctrl+V, or click to choose</div>
       <div class="mut" style="font-size:13px;margin-top:6px">PNG, JPG, WEBP or PDF · many pages at once · pages are read in the order you add them</div>
     </div>
     <input type="file" id="pgFile" multiple accept="image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" style="display:none">
+    <div class="row" style="margin-top:12px;gap:8px;align-items:center"><span class="mut">Language on the pages</span>
+      <select id="pgLang" style="padding:7px 10px;border:1px solid #ccc;border-radius:8px;background:transparent;color:inherit"><option value="eng">English</option><option value="tel">Telugu</option><option value="eng+tel">English + Telugu</option><option value="hin">Hindi</option></select></div>
     <div id="pgStrip2" class="pstrip" style="margin-top:12px"></div>
     <div class="lab">Extracted text <span id="pgCount"></span></div>
     <textarea class="ta" id="pgText" rows="16" placeholder="The text from your pages appears here. You can edit it."></textarea>
@@ -338,27 +340,125 @@ function pgRemove(it){
   ta.value=(ta.dataset.base+ta._res.filter(x=>x!==null).join('\n\n')).trim();ta.dispatchEvent(new Event('input'));
   if(!pgRun){pgProg(ctx,'',0);if(!ctx.strip.children.length)ta._res=[]}
 }
-async function pgShrink(f){
-  /* big phone photos upload and read slowly: shrink to 2200px (still sharp for small print) */
-  if(!/^image\/(png|jpeg|webp)$/.test(f.type)||f.size<350*1024)return f;
-  try{
-    const bm=await createImageBitmap(f);const m=Math.max(bm.width,bm.height);if(m<=2200&&f.size<1.5*1024*1024){bm.close&&bm.close();return f}
-    const s=Math.min(1,2200/m),c=document.createElement('canvas');c.width=Math.round(bm.width*s);c.height=Math.round(bm.height*s);
-    const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(bm,0,0,c.width,c.height);bm.close&&bm.close();
-    const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.9));
-    return b&&b.size<f.size?new File([b],f.name.replace(/\.\w+$/,'')+'.jpg',{type:'image/jpeg'}):f;
-  }catch(e){return f}
+/* ---- Page reading in the browser (Tesseract.js): no server, no Gemini ---- */
+const _js={};
+function loadJs(u){return _js[u]||(_js[u]=new Promise((ok,no)=>{const s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=()=>{delete _js[u];no(new Error('Could not load the page reader. Check your internet and try again.'))};document.head.appendChild(s)}))}
+const BO={pool:[],lang:'',busy:null,n:Math.max(1,Math.min(3,(navigator.hardwareConcurrency||4)-1))};
+function boLang(){return (document.getElementById('pgLang')||{}).value||'eng'}
+async function boPool(){
+  const lang=boLang();
+  if(BO.busy)await BO.busy.catch(()=>{});
+  if(BO.lang===lang&&BO.pool.length)return BO.pool;
+  BO.busy=(async()=>{
+    await loadJs('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');
+    for(const w of BO.pool){try{await w.terminate()}catch(e){}}
+    BO.pool=[];BO.lang='';
+    const ws=await Promise.all(Array.from({length:BO.n},()=>Tesseract.createWorker(lang,1,BO_OPTS)));
+    BO.pool=ws;BO.lang=lang;
+  })();
+  try{await BO.busy}finally{BO.busy=null}
+  return BO.pool;
 }
-async function pgOne(it){
+var BO_OPTS={};
+async function boCanvas(src){
+  const bm=src instanceof HTMLCanvasElement?null:await createImageBitmap(src);
+  const w0=bm?bm.width:src.width,h0=bm?bm.height:src.height,m=Math.max(w0,h0);
+  let s=1;if(m<1800)s=Math.min(2.5,1800/m);else if(m>3200)s=3200/m;
+  const c=document.createElement('canvas');c.width=Math.round(w0*s);c.height=Math.round(h0*s);
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.imageSmoothingQuality='high';x.drawImage(bm||src,0,0,c.width,c.height);bm&&bm.close&&bm.close();
+  return c;
+}
+function boSegments(c){
+  /* find the empty strip between two text columns and cut the page into reading-order pieces */
+  const W=c.width,H=c.height,d=c.getContext('2d').getImageData(0,0,W,H).data;
+  let sum=0;const g=new Uint8Array(W*H);
+  for(let i=0,p=0;i<g.length;i++,p+=4){const v=(d[p]*0.299+d[p+1]*0.587+d[p+2]*0.114)|0;g[i]=v;sum+=v}
+  const thr=sum/g.length-40,col=new Int32Array(W);
+  for(let y=0;y<H;y++){const o=y*W;for(let x=0;x<W;x++)if(g[o+x]<thr)col[x]++}
+  const lo=Math.floor(0.28*W),hi=Math.floor(0.72*W);let best=[0,0],s=-1;
+  for(let x=lo;x<=hi;x++){const ok=x<hi&&col[x]<=0.06*H;if(ok){if(s<0)s=x}else if(s>=0){if(x-s>best[1]-best[0])best=[s,x];s=-1}}
+  if(best[1]-best[0]<Math.max(8,0.012*W))return [c];
+  const [gx0,gx1]=best,gc=(gx0+gx1)>>1,minrun=Math.max(12,Math.floor(0.03*H)),runs=[];
+  let y=0;
+  while(y<H){let clear=true;for(let x=gx0;x<gx1;x++)if(g[y*W+x]<thr){clear=false;break}
+    if(clear){const s0=y;while(y<H){let cl=true;for(let x=gx0;x<gx1;x++)if(g[y*W+x]<thr){cl=false;break}if(!cl)break;y++}if(y-s0>=minrun)runs.push([s0,y])}else y++}
+  if(!runs.length)return [c];
+  const bands=[];let cur=0;
+  for(const [a,b] of runs){if(a-cur>6)bands.push([cur,a,false]);bands.push([a,b,true]);cur=b}
+  if(H-cur>6)bands.push([cur,H,false]);
+  const P=24,out=[],crop=(x0,y0,x1,y1)=>{const k=document.createElement('canvas');k.width=x1-x0+2*P;k.height=y1-y0+2*P;const q=k.getContext('2d');q.fillStyle='#fff';q.fillRect(0,0,k.width,k.height);q.drawImage(c,x0,y0,x1-x0,y1-y0,P,P,x1-x0,y1-y0);return k};
+  for(const [a,b,two] of bands){if(b-a<8)continue;if(two){out.push(crop(0,a,gc,b));out.push(crop(gc,a,W,b))}else out.push(crop(0,a,W,b))}
+  return out;
+}
+function boText(data){
+  /* keep only lines the reader is sure about; drops decoration, borders and cut-off line pieces */
+  const paras=data&&data.paragraphs;
+  if(!paras||!paras.length)return (data&&data.text)||'';
+  const out=[];
+  for(const p of paras){
+    const ls=(p.lines||[]).filter(l=>{const t=(l.text||'').trim();if(!t)return false;
+      const letters=(t.match(/[A-Za-z\u0900-\u0DFF0-9]/g)||[]).length;
+      return l.confidence>=58&&letters>=3&&letters/t.length>=0.55});
+    if(ls.length)out.push(ls.map(l=>l.text.trim()).join('\n'));
+  }
+  return out.join('\n\n');
+}
+async function boReadCanvas(w,c,it){
+  const parts=[];
+  for(const seg of boSegments(c)){if(it.removed)return '';
+    const t=boTidy(boText((await w.recognize(seg)).data));if(t)parts.push(t)}
+  return parts.join('\n\n');
+}
+function boTidy(t){
+  const BUL=/^\s*[•·●▪■◦]\s*|^\s*[*\-–—]\s+/,HEAD=/^(\d+(\.\d+)+\.?\s+\S|\d+\.\s+[A-Z][A-Z ]{3,}|chapter\s+\d|unit\s+\d)/i;
+  const out=[];
+  for(const para of String(t||'').replace(/\r/g,'').split(/\n\s*\n/)){
+    let cur=null;
+    for(let ln of para.split('\n')){
+      ln=ln.replace(/[ \t]+/g,' ').trim();
+      if(!ln||(ln.length<2&&!/[A-Za-z0-9]/.test(ln)))continue;
+      const bul=BUL.test(ln),head=ln.length<70&&(HEAD.test(ln)||(ln.length>3&&ln===ln.toUpperCase()&&/[A-Z]{3}/.test(ln)));
+      if(bul){cur='• '+ln.replace(BUL,'');out.push(cur);continue}
+      if(head){out.push(ln);cur=null;continue}
+      if(cur===null||out.length===0){cur=ln;out.push(cur);continue}
+      const prev=out[out.length-1];
+      out[out.length-1]=(/[A-Za-z]-$/.test(prev)&&/^[a-z]/.test(ln))?prev.slice(0,-1)+ln:prev+' '+ln;
+      cur=out[out.length-1];
+    }
+  }
+  return out.join('\n\n').trim();
+}
+async function boReadFile(f,wi,it){
+  const pool=await boPool();const w=pool[wi%pool.length];
+  if(it.removed)return '';
+  if(/\.pdf$/i.test(f.name)||f.type==='application/pdf'){
+    await loadJs('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+    pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
+    if(pdf.numPages>60)throw new Error('That PDF has more than 60 pages. Please split it.');
+    const parts=[];
+    for(let p=1;p<=pdf.numPages&&!it.removed;p++){
+      const pg=await pdf.getPage(p),vp0=pg.getViewport({scale:1}),sc=Math.min(3,2600/Math.max(vp0.width,vp0.height)),vp=pg.getViewport({scale:sc});
+      const c=document.createElement('canvas');c.width=Math.round(vp.width);c.height=Math.round(vp.height);
+      const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+      await pg.render({canvasContext:x,viewport:vp}).promise;
+      parts.push(await boReadCanvas(w,c,it));
+    }
+    return parts.join('\n\n');
+  }
+  const c=await boCanvas(f);
+  return boReadCanvas(w,c,it);
+}
+async function pgOne(it,wi){
   if(it.state==='removed')return;
   it.state='running';
   const {f,ctx,d,slot}=it,ta=ctx.ta,t0=Date.now();d.classList.add('busy');
   let ok=false,msg='';
-  for(let a=0;a<4&&!ok;a++){
-    if(a){d.querySelector('.ps').textContent='↻';await new Promise(r=>setTimeout(r,[0,5000,15000,30000][a]));if(it.removed)return}
-    try{const fd=new FormData();fd.append('file',await pgShrink(f));const r=await fetch('/api/tools/extract-text',{method:'POST',body:fd,signal:it.ac.signal});const j=await r.json();
-      if(!r.ok)throw new Error(j.error||'Could not read the page');ta._res[slot]=j.text;ok=true}
-    catch(e){if(it.removed)return;msg=e.message}
+  for(let a=0;a<2&&!ok;a++){
+    if(a){d.querySelector('.ps').textContent='↻';await new Promise(r=>setTimeout(r,1500));if(it.removed)return}
+    try{const txt=await boReadFile(f,wi,it);if(it.removed)return;
+      if(!txt.trim())throw new Error('No text found on this page');ta._res[slot]=txt;ok=true}
+    catch(e){if(it.removed)return;msg=(e&&e.message)||'Could not read this page'}
   }
   const ps=d.querySelector('.ps');
   if(ok){ps.textContent='✓';ps.onclick=null;ps.style.cursor=''}
@@ -374,12 +474,12 @@ async function pgLoop(){
     const pct=pgTotal?Math.round(pgDone/pgTotal*100):0;
     const avg=pgDurs.length?pgDurs.reduce((a,b)=>a+b,0)/pgDurs.length:0;
     const left=pgTotal-pgDone;
-    const eta=avg?`about ${fmtT(left*avg/4)} left`:'calculating time…';
+    const eta=avg?`about ${fmtT(left*avg/BO.n)} left`:'calculating time…';
     ctxs.forEach(c=>{pgProg(c,`Reading page ${Math.min(pgDone+1,pgTotal)} of ${pgTotal} · ${pct}% · ${eta}`,pct);c.btn.disabled=true;c.btn.dataset.old=c.btn.dataset.old||c.btn.textContent;c.btn.innerHTML=`<span class="spin"></span>${pct}%`});
   };
   const iv=setInterval(tick,1000);
-  const worker=async()=>{while(pgQ.length){const it=pgQ.shift();ctxs.add(it.ctx);tick();await pgOne(it);tick()}};
-  await Promise.all([worker(),worker(),worker(),worker()]);
+  const worker=async(wi)=>{while(pgQ.length){const it=pgQ.shift();ctxs.add(it.ctx);tick();await pgOne(it,wi);tick()}};
+  await Promise.all(Array.from({length:BO.n},(_,i)=>worker(i)));
   clearInterval(iv);
   ctxs.forEach(c=>{pgProg(c,`Done: ${pgTotal} page${pgTotal>1?'s':''} in ${fmtT((Date.now()-pgT0)/1000)}`,100);c.btn.disabled=false;c.btn.textContent=c.btn.dataset.old||'Upload pages';delete c.btn.dataset.old});
   pgRun=false;
