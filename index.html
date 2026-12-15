@@ -539,8 +539,113 @@ async function boTable(w,c,t){
   }
   return out.join('\n\n');
 }
+async function boFillGaps(w,seg,dd){
+  /* the reader's own page layout step sometimes skips whole lines: find every text-line row ourselves and read the ones it missed */
+  try{
+    const W=seg.width,H=seg.height,q=seg.getContext('2d').getImageData(0,0,W,H).data;
+    const rows=new Int32Array(H);let sum=0;
+    for(let y=0;y<H;y++){let n=0;for(let x=0;x<W;x++){const p=(y*W+x)*4,v=q[p]*0.299+q[p+1]*0.587+q[p+2]*0.114;if(v<150)n++}rows[y]=n}
+    const thr=Math.max(3,0.012*W),bands=[];let s=-1,last=-1;
+    for(let y=0;y<H;y++){if(rows[y]>=thr){if(s<0)s=y;last=y}else if(s>=0&&y-last>3){bands.push([s,last+1]);s=-1}}
+    if(s>=0)bands.push([s,last+1]);
+    const hs=bands.map(b=>b[1]-b[0]).sort((a,b)=>a-b);if(hs.length<4)return;
+    const med=hs[hs.length>>1];
+    const lines=[],tc=/tel|hin/.test(boLang())?30:58;for(const p of (dd.paragraphs||[]))for(const l of p.lines||[])if(l.confidence>=tc)lines.push(l);
+    if(!lines.length)return;
+    const add=[];
+    for(const [a,b] of bands){
+      if(b-a<0.6*med||b-a>1.9*med)continue;
+      let cov=0;for(const l of lines){const o=Math.min(b,l.bbox.y1)-Math.max(a,l.bbox.y0);if(o>cov)cov=o}
+      if(cov>=0.35*(b-a))continue;
+      /* read just this row, with a little room above and below */
+      const pad=Math.round(0.35*med),y0=Math.max(0,a-pad),y1=Math.min(H,b+pad);
+      let x0=W,x1=0;for(let y=a;y<b;y++)for(let x=0;x<W;x++){const p=(y*W+x)*4;if(q[p]<150){if(x<x0)x0=x;if(x>x1)x1=x}}
+      if(x1-x0<0.15*W)continue;
+      const k=boCrop(seg,{x0:Math.max(0,x0-6),x1:Math.min(W,x1+6),y0:y0,y1:y1},16);
+      await w.setParameters({tessedit_pageseg_mode:'7'});
+      const d=(await w.recognize(k)).data;
+      await w.setParameters({tessedit_pageseg_mode:'3'});
+      const t=((d.lines&&d.lines[0]&&d.lines[0].text)||d.text||'').trim();
+      if(t)add.push({text:t,confidence:(d.lines&&d.lines[0])?d.lines[0].confidence:d.confidence,bbox:{x0:x0,x1:x1,y0:a,y1:b}});
+    }
+    {/* a line squeezed between two read lines that sit too far apart: read the space between them */
+      const all=lines.concat(add).sort((u,v)=>u.bbox.y0-v.bbox.y0);
+      if(all.length>=4){
+        const df=[];for(let i=1;i<all.length;i++){const d=all[i].bbox.y0-all[i-1].bbox.y0;if(d>0.5*med)df.push(d)}
+        df.sort((u,v)=>u-v);const pitch=df[Math.floor(df.length*0.4)]||med*1.5;
+        const bx0=Math.min(...all.map(l=>l.bbox.x0)),bx1=Math.max(...all.map(l=>l.bbox.x1));
+        for(let i=1;i<all.length;i++){
+          const d=all[i].bbox.y0-all[i-1].bbox.y0,n=Math.round(d/pitch)-1;
+          if(n<1||n>2||d<1.7*pitch||d>3.4*pitch)continue;
+          for(let k=1;k<=n;k++){
+            const cy=all[i-1].bbox.y0+(all[i-1].bbox.y1-all[i-1].bbox.y0)/2+k*d/(n+1),hh=(all[i-1].bbox.y1-all[i-1].bbox.y0);
+            const y0=Math.max(0,Math.round(cy-hh*0.75)),y1=Math.min(H,Math.round(cy+hh*0.75));
+            const kk=boCrop(seg,{x0:Math.max(0,bx0-6),x1:Math.min(W,bx1+6),y0:y0,y1:y1},16);
+            await w.setParameters({tessedit_pageseg_mode:'7'});
+            const dq=(await w.recognize(kk)).data;
+            await w.setParameters({tessedit_pageseg_mode:'3'});
+            const t=((dq.lines&&dq.lines[0]&&dq.lines[0].text)||dq.text||'').trim(),cf=(dq.lines&&dq.lines[0])?dq.lines[0].confidence:dq.confidence;
+            if(t&&cf>=tc+10)add.push({text:t,confidence:cf,bbox:{x0:bx0,x1:bx1,y0:Math.round(cy-hh/2),y1:Math.round(cy+hh/2)}});
+          }
+        }
+      }
+    }
+    for(const l of add){
+      /* put the row into the paragraph it sits in, or the nearest one above */
+      let best=null,bd=1e9;
+      for(const p of dd.paragraphs){const ys=p.lines.map(z=>z.bbox.y0),ye=p.lines.map(z=>z.bbox.y1),a=Math.min(...ys),b=Math.max(...ye);
+        const dist=l.bbox.y0>=a&&l.bbox.y1<=b?0:Math.min(Math.abs(l.bbox.y0-b),Math.abs(a-l.bbox.y1));if(dist<bd){bd=dist;best=p}}
+      if(best){best.lines.push(l);best.lines.sort((u,v)=>u.bbox.y0-v.bbox.y0)}
+    }
+    if(add.length)dd.paragraphs.sort((u,v)=>Math.min(...u.lines.map(z=>z.bbox.y0))-Math.min(...v.lines.map(z=>z.bbox.y0)));
+  }catch(e){}
+}
+async function boLines(w,seg){
+  /* Telugu mode: find every text-line row ourselves and read each one on its own, so no line can be skipped */
+  const W=seg.width,H=seg.height,q=seg.getContext('2d').getImageData(0,0,W,H).data;
+  const g=new Uint8Array(W*H);let sum=0;
+  for(let i=0,p=0;i<g.length;i++,p+=4){const v=(q[p]*0.299+q[p+1]*0.587+q[p+2]*0.114)|0;g[i]=v;sum+=v}
+  const thr=Math.min(170,sum/g.length-30),rows=new Int32Array(H);
+  for(let y=0;y<H;y++){let n=0;for(let x=0;x<W;x++)if(g[y*W+x]<thr)n++;rows[y]=n}
+  const rt=Math.max(3,0.008*W),bands=[];let s=-1,last=-1;
+  for(let y=0;y<H;y++){if(rows[y]>=rt){if(s<0)s=y;last=y}else if(s>=0&&y-last>2){bands.push([s,last+1]);s=-1}}
+  if(s>=0)bands.push([s,last+1]);
+  const hs=bands.map(b=>b[1]-b[0]).sort((a,b)=>a-b);if(!hs.length)return '';
+  const med=hs[Math.floor(hs.length*0.6)]||hs[0];
+  const lines=[];
+  for(const [a,b] of bands){
+    if(b-a<0.45*med)continue;
+    let x0=W,x1=0;for(let y=a;y<b;y++)for(let x=0;x<W;x++)if(g[y*W+x]<thr){if(x<x0)x0=x;if(x>x1)x1=x}
+    if(x1-x0<0.04*W)continue;
+    const pad=Math.round(0.3*med),k=boCrop(seg,{x0:Math.max(0,x0-8),x1:Math.min(W,x1+8),y0:Math.max(0,a-pad),y1:Math.min(H,b+pad)},18);
+    const tall=(b-a)>1.7*med;
+    await w.setParameters({tessedit_pageseg_mode:tall?'6':'7'});
+    const d=(await w.recognize(k)).data;
+    const ls=(d.lines&&d.lines.length)?d.lines:[{text:d.text,confidence:d.confidence}];
+    const t=ls.map(l=>(l.text||'').trim()).filter(Boolean).join(' ').replace(/^[|\[\]¦]\s*/,'').replace(/\s+/g,' ');
+    const conf=ls.length?ls.reduce((u,l)=>u+l.confidence,0)/ls.length:0;
+    const letters=(t.match(/[A-Za-z\u0900-\u0DFF0-9]/g)||[]).length;
+    if(!t||conf<30||letters<3||letters/t.length<0.55)continue;
+    lines.push({t,x0,x1,a,b});
+  }
+  await w.setParameters({tessedit_pageseg_mode:'3'});
+  if(!lines.length)return '';
+  const xs=lines.map(l=>l.x0).sort((a,b)=>a-b),base=xs[Math.floor(xs.length*0.2)],right=lines.map(l=>l.x1).sort((a,b)=>a-b)[Math.floor(lines.length*0.8)];
+  const paras=[];let cur=[];
+  lines.forEach((l,i)=>{
+    const indent=l.x0>base+1.0*med,gap=i>0&&(l.a-lines[i-1].b)>1.1*med;
+    if(cur.length&&(indent||gap)){paras.push(cur);cur=[]}
+    cur.push(l.t);
+    if(l.x1<right-2.5*med){paras.push(cur);cur=[]}    /* short last line ends a paragraph */
+  });
+  if(cur.length)paras.push(cur);
+  return paras.map(p=>p.join(' ')).join('\n\n');
+}
 async function boText1(w,c,r){
-  const seg=boCrop(c,r,24),dd=(await w.recognize(seg)).data;
+  const seg=boCrop(c,r,24);
+  /* per-line mode (boLines) tested worse; not used */
+  const dd=(await w.recognize(seg)).data;
+  await boFillGaps(w,seg,dd);
   let t=boTidy(boText(dd));
   // a big decorative first letter (drop cap) is often missed: read it on its own
   try{
