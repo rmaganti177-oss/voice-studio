@@ -370,6 +370,9 @@ def run_audiobook(job, p, src):
     if len(text) > 600000:
         raise RuntimeError("That is too long for one go (limit 600,000 characters).")
     voice = p.get("voice") or {}
+    if p.get("one_voice") and voice.get("provider") in ("gemini", "eleven"):
+        # keep the same voice from start to end: use the free voice for the book's language throughout
+        voice = {"provider": "edge", "voice": edge_voice_for(text)}
     d = job["dir"]
     chunks = A.split_text(text, 1500)
     files = []

@@ -228,15 +228,27 @@ def eleven_synth(text, voice, model, stability, similarity):
 
 
 # ---------- Gemini (natural voices, lossless WAV) ----------
+_gk = {"i": 0}
+
+
 def _post_json(url, body):
-    req = urllib.request.Request(
-        url, data=json.dumps(body).encode(),
-        headers={"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=170) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"Gemini API {e.code}: {e.read().decode('utf8', 'replace')[:400]}")
+    """Gemini call. If one key is out of quota (429), the next key is tried before giving up."""
+    keys = GEMINI_KEYS or [GEMINI_KEY]
+    last = None
+    for step in range(len(keys)):
+        k = (_gk["i"] + step) % len(keys)
+        req = urllib.request.Request(
+            url, data=json.dumps(body).encode(),
+            headers={"x-goog-api-key": keys[k], "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=170) as r:
+                _gk["i"] = k
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            last = RuntimeError(f"Gemini API {e.code}: {e.read().decode('utf8', 'replace')[:400]}")
+            if e.code != 429:
+                raise last
+    raise last
 
 
 def _find_audio(obj):
